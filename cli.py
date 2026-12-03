@@ -118,6 +118,13 @@ def cmd_tui(a):
 
 def cmd_build(a):
     from buildagent import agent
+    if a.list:
+        if not agent.past_builds():
+            print("no saved builds yet")
+        for b in agent.past_builds():
+            usd = f"${b['usd']:.2f}" if b["usd"] is not None else ""
+            print(f"{b['time']:16}  {b['item'][:24]:24} {usd:>6}  --thread {b['thread'] or '-':8}  {b['query'][:50]}")
+        return
     if a.dry:
         print(agent.dry(" ".join(a.query)))
         return
@@ -130,6 +137,10 @@ def cmd_build(a):
     except ImportError:
         sys.exit("the build agent needs extra packages: uv sync --extra agent")
     print(state["report"])
+    if a.cart:
+        added = agent.add_gaps_to_cart(state)
+        print(f"added to the BUY tab cart: {', '.join(added)}" if added else "nothing to buy",
+              file=sys.stderr)
     print(f"\n(~${usd:.2f} · follow up with: plat-scout build --thread {thread} \"...\")", file=sys.stderr)
 
 
@@ -199,6 +210,8 @@ def main():
                    help="how hard the build step thinks (default high)")
     s.add_argument("--no-research", action="store_true", help="skip web research (cheaper, faster)")
     s.add_argument("--dry", action="store_true", help="no AI: show what you own of the item and check its build")
+    s.add_argument("--cart", action="store_true", help="add the missing mods and arcanes to the BUY tab cart")
+    s.add_argument("--list", action="store_true", help="list past builds and their thread ids")
     s.set_defaults(func=cmd_build)
 
     s = sub.add_parser("tui", help="browse the rankings in an interactive terminal UI")

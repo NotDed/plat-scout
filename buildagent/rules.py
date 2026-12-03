@@ -98,12 +98,14 @@ def validate(build, owned_item=None, owned_mods=None):
     is_frame, is_melee = item["db"] == "Warframes", item["db"] == "Melee"
     if owned_item is None:
         gaps.append({"kind": "item", "name": item["name"], "note": "you don't own it"})
-        rank, reactor, exilus, pols, shards = 30, False, False, loadout.slot_polarities({}, item), []
+        rank, reactor, exilus, pols, shards = item.get("maxLevelCap", 30), False, False, loadout.slot_polarities({}, item), []
     else:
         rank, reactor, exilus = owned_item["rank"], owned_item["reactor"], owned_item["exilus"]
         pols, shards = dict(owned_item["polarities"]), owned_item["shards"]
-        if rank < 30:
-            gaps.append({"kind": "rank", "name": item["name"], "note": f"rank {rank}/30, capacity grows as it levels"})
+        top = item.get("maxLevelCap", 30)
+        if rank < top:
+            gaps.append({"kind": "rank", "name": item["name"],
+                         "note": f"rank {rank}/{top}, capacity grows as it levels"})
 
     forma = 0
     for slot, pol in (build.get("forma") or {}).items():
@@ -111,6 +113,9 @@ def validate(build, owned_item=None, owned_mods=None):
             i = slot_index(slot)
         except ValueError:
             violations.append(f"forma on unknown slot {slot!r}")
+            continue
+        if i == "aura" and not (is_frame or is_melee):
+            violations.append(f"forma on the aura slot: {item['name']} has no aura/stance slot")
             continue
         if pols.get(i) != pol:
             pols[i] = pol
@@ -166,7 +171,8 @@ def validate(build, owned_item=None, owned_mods=None):
                     violations.append(f"{name} can't go in the exilus slot")
                 if not exilus:
                     exilus = True
-                    gaps.append({"kind": "exilus", "name": "Exilus Weapon Adapter"})
+                    gaps.append({"kind": "exilus", "name": "Exilus Warframe Adapter" if is_frame
+                                 else "Exilus Weapon Adapter"})
                 used += drain(mod, want, pols.get(i))
             else:
                 normal.append((mod, want))

@@ -70,4 +70,15 @@ assert r["ok"] and {"reactor", "forma", "rank_up"} <= kinds, r
 bad = check({"mods": [{"slot": "exilus", "name": "Intensify", "rank": 5}]})
 assert any("exilus" in v for v in bad["violations"]), bad
 
+# exilus adapter: the frame kind for frames, the weapon kind for weapons
+r = rules.validate({"item": "Saryn Prime", "mods": [{"slot": "exilus", "name": "Power Drift", "rank": 5}]})
+assert {"kind": "exilus", "name": "Exilus Warframe Adapter"} in r["gaps"], r["gaps"]
+r = rules.validate({"item": "Kuva Bramma", "mods": [{"slot": "exilus", "name": "Vigilante Supplies", "rank": 5}]})
+assert {"kind": "exilus", "name": "Exilus Weapon Adapter"} in r["gaps"], r["gaps"]
+
+# guns have no aura slot to forma; unowned Kuva weapons go to rank 40
+r = rules.validate({"item": "Kuva Bramma", "mods": [], "forma": {"aura": "madurai"}})
+assert any("aura" in v for v in r["violations"]), r
+assert r["capacity"] == 40, r["capacity"]
+
 print("build rules: ok")

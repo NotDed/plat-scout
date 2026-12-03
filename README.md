@@ -161,10 +161,19 @@ takes to sell everything.
 An AI agent (LangGraph + Claude API) that builds from your actual inventory:
 
     uv tool install --editable '.[agent]' --force     # once: installs the AI extras
-    export ANTHROPIC_API_KEY=sk-ant-...                # or put the key in data/anthropic-key
+    plat-scout tui, then 7, then ctrl+k                # paste your Claude API key (or export ANTHROPIC_API_KEY)
     plat-scout build "saryn prime steel path"
     plat-scout build --thread <id> "swap blind rage for something cheaper"
+    plat-scout build --cart "kuva bramma"              # also add what it's missing to the BUY tab cart
+    plat-scout build --list                            # past builds and their thread ids
     plat-scout build --dry "saryn prime"               # no AI: what you own + current build check
+
+In the TUI (`7`): `ctrl+k` API key (saved in `data/anthropic-key`, git-ignored,
+checked right away), `ctrl+e` effort (low → xhigh), `ctrl+r` web research on/off
+(the line under the input shows the expected cost of the next question),
+`ctrl+b` adds the missing tradable mods and arcanes to the BUY tab cart at rank 0,
+`ctrl+o` opens a past build and continues its conversation, `ctrl+n` starts a new
+one. While it works, the status line shows the model's own progress notes.
 
 How it works:
 1. **Reads your request** (Sonnet): item, content, playstyle.

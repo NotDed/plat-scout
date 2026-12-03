@@ -7,9 +7,8 @@ import time
 
 import buying
 import extract
-import prices
 
-from . import gamedata
+from . import gamedata, llm
 from .loadout import DATA
 
 OUT = DATA / "builds"
@@ -30,12 +29,14 @@ def price_gaps(checks):
             m = gamedata.find_mod(g["name"]) or gamedata.find_arcane(g["name"])
             item = market.get(m["uniqueName"]) if m else None
             if item and len(out) < MAX_PRICED:
-                try:
-                    sellers = buying.sellers(item["slug"], rank=0) or buying.sellers(item["slug"])
-                    time.sleep(prices.DELAY)
+                try:  # rank 0 is cheapest to buy; rank it up yourself
+                    rank, sellers = 0, buying.sellers(item["slug"], rank=0)
+                    if not sellers:
+                        rank, sellers = None, buying.sellers(item["slug"])
                 except Exception:  # market down: still show the gap
-                    sellers = []
-                entry["url"] = f"https://warframe.market/items/{item['slug']}"
+                    rank, sellers = 0, []
+                entry.update(url=f"https://warframe.market/items/{item['slug']}", slug=item["slug"],
+                             buyRank=rank if item.get("maxRank") else None)
                 if sellers:
                     entry["price"] = sellers[0]["price"]
             elif not item:
@@ -96,10 +97,16 @@ def render(state):
     return "\n".join(lines)
 
 
-def save(state, md):
+def save(state, md, thread=None):
     OUT.mkdir(parents=True, exist_ok=True)
-    stem = re.sub(r"[^a-z0-9]+", "-", state["target"]["item"].lower()).strip("-") + time.strftime("-%Y%m%d-%H%M")
+    base = re.sub(r"[^a-z0-9]+", "-", state["target"]["item"].lower()).strip("-") + time.strftime("-%Y%m%d-%H%M%S")
+    stem, n = base, 1
+    while (OUT / f"{stem}.json").exists():  # two builds in the same second
+        n += 1
+        stem = f"{base}-{n}"
     (OUT / f"{stem}.md").write_text(md)
     keep = {k: state.get(k) for k in ("query", "target", "builds", "checks", "gaps", "research", "usage")}
+    keep.update(thread=thread, time=time.strftime("%Y-%m-%d %H:%M"),
+                usd=round(sum(llm.cost(u, m) for m, u in (state.get("usage") or {}).items()), 2))
     (OUT / f"{stem}.json").write_text(json.dumps(keep, indent=2, ensure_ascii=False, default=str))
     return OUT / f"{stem}.md"

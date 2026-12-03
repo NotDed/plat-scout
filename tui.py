@@ -1013,6 +1013,80 @@ class WatchScreen(ModalScreen):
         self.load()
 
 
+class ApiKeyScreen(ModalScreen):
+    """Paste the Claude API key for the build expert. Saved to data/anthropic-key, then checked."""
+    CSS = ReviewScreen.CSS.replace("ReviewScreen", "ApiKeyScreen") + """
+    #key { margin: 1 0 0 0; border: tall #e3c75b; }
+    """
+    BINDINGS = [Binding("escape", "dismiss", "Close", priority=True)]
+    AUTO_FOCUS = "#key"
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="review"):
+            yield Static(id="review-body")
+            yield Input(placeholder="sk-ant-...  (enter to save · esc close)", password=True, id="key")
+
+    def on_mount(self):
+        from buildagent import llm
+        where = llm.key_status()
+        lines = ["[b #e8eefc]Claude API key[/] [#8a93a6]for the build expert[/]", ""]
+        if where == "env":
+            lines.append("[#e3c75b]ANTHROPIC_API_KEY is set in your shell: it wins over a saved key.[/]")
+        elif where == "file":
+            lines.append("[#3ddc84]a key is saved[/] [#8a93a6](paste a new one to replace it)[/]")
+        else:
+            lines.append("[#ff6b6b]no key yet[/]")
+        lines += ["", "[#8a93a6]Get one at console.anthropic.com → API keys. It's saved in "
+                      "data/anthropic-key (git-ignored, readable only by you) and never shown.[/]"]
+        self.draw(lines)
+
+    def draw(self, lines):
+        if self.is_attached:  # also called from the check thread, after esc maybe
+            self.query_one("#review-body", Static).update(markup("\n".join(lines)))
+
+    def on_input_submitted(self, event):
+        event.stop()  # the key must never reach another screen
+        key = event.value.strip()
+        event.input.value = ""
+        if key:
+            self.save(key)
+
+    @work(exclusive=True, thread=True)
+    def save(self, key):
+        from buildagent import llm
+        self.app.call_from_thread(self.draw, ["[#8a93a6]saving and checking the key…[/]"])
+        try:
+            llm.save_key(key)
+            llm.check_key()
+            lines = ["[#3ddc84]✓ key saved and working[/]", "", "[b]esc[/] back to the build expert"]
+        except Exception as e:
+            lines = [f"[#ff6b6b]✗ {type(e).__name__}: {str(e)[:160]}[/]", "",
+                     "[#8a93a6]The key is saved anyway; paste another to replace it.[/]"]
+        self.app.call_from_thread(self.draw, lines)
+
+
+class BuildListScreen(ModalScreen):
+    """Past builds, newest first. Enter opens one (and its conversation, to keep tweaking it)."""
+    CSS = """
+    BuildListScreen { align: center middle; background: #0b0f17 70%; }
+    #builds { width: 110; height: 70%; border: round #3ddc84; background: #0f1522; }
+    """
+    BINDINGS = [Binding("escape", "dismiss", "Close", priority=True)]
+
+    def __init__(self, builds):
+        super().__init__()
+        self.builds = builds
+
+    def compose(self) -> ComposeResult:
+        from textual.widgets import OptionList
+        rows = [f"{b['time'] or '?':16}  {b['item'][:24]:24}  {('$%.2f' % b['usd']) if b['usd'] is not None else '':>6}"
+                f"  {b['query'][:50]}" for b in self.builds] or ["no saved builds yet"]
+        yield OptionList(*rows, id="builds")
+
+    def on_option_list_option_selected(self, event):
+        self.dismiss(self.builds[event.option_index] if self.builds else None)
+
+
 class BuildScreen(ModalScreen):
     """Build expert: ask for a build, follow up to tweak it. Runs the agent in a thread."""
     CSS = """
@@ -1020,20 +1094,31 @@ class BuildScreen(ModalScreen):
     #build { width: 120; height: 92%; border: round #3ddc84; background: #0f1522; padding: 0 1; }
     #build-out { height: 1fr; }
     #build-status { height: 1; color: #8a93a6; }
+    #build-opts { height: 1; color: #5b6680; }
     #build-ask { border: tall #e3c75b; }
     """
     BINDINGS = [Binding("escape", "dismiss", "Close", priority=True),
-                Binding("ctrl+n", "new", "New build", priority=True)]
+                Binding("ctrl+n", "new", "New build", priority=True),
+                Binding("ctrl+e", "effort", "Effort", priority=True),
+                Binding("ctrl+r", "research", "Research", priority=True),
+                Binding("ctrl+b", "cart", "Missing to cart", priority=True),
+                Binding("ctrl+o", "past", "Past builds", priority=True),
+                Binding("ctrl+k", "key", "API key", priority=True)]
     AUTO_FOCUS = "#build-ask"
     HELP = ("Ask for a build, e.g. **saryn prime steel path** or **kuva bramma for netracells**.\n\n"
             "It reads your inventory, researches the current meta (guides, Reddit, forums, wiki, "
             "Overframe), and checks every build against capacity, polarities and slot rules. "
-            "Follow up to tweak it (*swap Blind Rage for something cheaper*). "
-            "A fresh build costs about $0.40-1.20 in Claude API usage.")
+            "Follow up to tweak it (*swap Blind Rage for something cheaper*).\n\n"
+            "- **ctrl+e** effort (how hard the build step thinks) · **ctrl+r** web research on/off\n"
+            "- **ctrl+b** add what the build is missing to the BUY tab cart\n"
+            "- **ctrl+o** past builds · **ctrl+n** new conversation · **ctrl+k** API key")
 
     def __init__(self):
         super().__init__()
-        self.thread, self.busy = None, False
+        self.thread, self.busy, self.state = None, False, None
+        opts = alerts.settings().get("build") or {}
+        self.effort = opts.get("effort") if opts.get("effort") in ("low", "medium", "high", "xhigh") else "high"
+        self.research = opts.get("research", True) is not False
 
     def compose(self) -> ComposeResult:
         from textual.containers import VerticalScroll
@@ -1042,8 +1127,34 @@ class BuildScreen(ModalScreen):
             with VerticalScroll(id="build-out"):
                 yield Markdown(self.HELP, id="build-md")
             yield Static(id="build-status")
-            yield Input(placeholder="what should I build?  (enter to ask · ctrl+n new · esc close)",
-                        id="build-ask")
+            yield Input(placeholder="what should I build?  (enter to ask · esc close)", id="build-ask")
+            yield Static(id="build-opts")
+
+    def on_mount(self):
+        self.show_opts()
+        if not self.has_key():
+            self.status("[#ff6b6b]no Claude API key yet:[/] press [b]ctrl+k[/] to set it")
+
+    @staticmethod
+    def has_key():
+        from buildagent import llm
+        return llm.key_status() is not None
+
+    def show_opts(self):
+        from buildagent import agent
+        follow = self.thread is not None
+        lo, hi = agent.estimate(self.effort, self.research, follow)
+        research = "follow-up: reuses research" if follow and self.research else \
+            f"research {'on' if self.research else 'off'}"
+        self.query_one("#build-opts", Static).update(markup(
+            f"effort [b]{self.effort}[/] (ctrl+e) · {research} (ctrl+r) · next ask ~${lo:.2f}–{hi:.2f}"
+            f" · ctrl+o past · ctrl+b missing → cart · ctrl+k key"))
+
+    def save_opts(self):
+        s = alerts.settings()
+        s["build"] = {"effort": self.effort, "research": self.research}
+        alerts.save_settings(s)
+        self.show_opts()
 
     def status(self, text):
         self.query_one("#build-status", Static).update(markup(text))
@@ -1060,19 +1171,75 @@ class BuildScreen(ModalScreen):
 
     def show_report(self, text):
         self.query_one("#build-md").update(text)
+        self.show_opts()
 
     def action_new(self):
         if not self.busy:
-            self.thread = None
+            self.thread, self.state = None, None
             self.query_one("#build-md").update(self.HELP)
             self.status("[#8a93a6]new conversation[/]")
+            self.show_opts()
+
+    def action_effort(self):
+        levels = ("low", "medium", "high", "xhigh")
+        self.effort = levels[(levels.index(self.effort) + 1) % len(levels)]
+        self.save_opts()
+
+    def action_research(self):
+        self.research = not self.research
+        self.save_opts()
+
+    def action_key(self):
+        self.app.push_screen(ApiKeyScreen(), lambda _: self.on_key_closed())
+
+    def on_key_closed(self):
+        if self.has_key() and not self.busy:
+            self.status("[#3ddc84]key set[/] [#8a93a6]· ask away[/]")
+
+    def action_cart(self):
+        if self.busy or not self.state:
+            self.status("[#8a93a6]ask for a build first, then ctrl+b adds what it's missing[/]")
+            return
+        from buildagent import agent
+        added = agent.add_gaps_to_cart(self.state)
+        if not added:
+            self.status("[#3ddc84]nothing to buy:[/] [#8a93a6]you own every tradable mod and arcane it uses[/]")
+            return
+        self.status(f"[#3ddc84]added {len(added)} to the BUY tab:[/] [#8a93a6]{', '.join(added)[:100]}[/]")
+        load = getattr(self.app, "load_if_buy", None)
+        if load:
+            load()
+
+    def action_past(self):
+        if self.busy:
+            return
+        from buildagent import agent
+        self.app.push_screen(BuildListScreen(agent.past_builds()), self.open_build)
+
+    def open_build(self, b):
+        if not b:
+            return
+        try:
+            self.query_one("#build-md").update(b["md"].read_text())
+        except OSError as e:
+            self.status(f"[#ff6b6b]{e}[/]")
+            return
+        self.thread, self.state = b["thread"], None
+        self.status(f"[#3ddc84]{b['item']}[/] [#8a93a6]from {b['time']} · "
+                    + ("type to keep tweaking it[/]" if b["thread"] else "saved without its conversation: "
+                       "a question starts a new one[/]"))
+        self.show_opts()
 
     def on_input_submitted(self, event):
         query = event.value.strip()
-        if query and not self.busy:
-            self.busy = True  # before the worker starts: a second enter can't start another
-            event.input.value = ""
-            self.ask(query)
+        if not query or self.busy:
+            return
+        if not self.has_key():
+            self.status("[#ff6b6b]no Claude API key yet:[/] press [b]ctrl+k[/] to set it")
+            return
+        self.busy = True  # before the worker starts: a second enter can't start another
+        event.input.value = ""
+        self.ask(query)
 
     @work(exclusive=True, thread=True)
     def ask(self, query):
@@ -1080,13 +1247,17 @@ class BuildScreen(ModalScreen):
         progress("starting")
         try:
             from buildagent import agent
-            state, self.thread, usd = agent.ask(query, thread=self.thread, on_progress=progress)
+            state, self.thread, usd = agent.ask(query, thread=self.thread, effort=self.effort,
+                                                no_research=not self.research, on_progress=progress)
+            self.state = state
             self.ui(self.show_report, state["report"])
-            self.ui(self.status, f"[#3ddc84]done[/] [#8a93a6]~${usd:.2f} · saved in"
-                                 f" data/builds/ · type to follow up[/]")
+            missing = sum(1 for g in state.get("gaps") or [] if g.get("slug"))
+            self.ui(self.status, f"[#3ddc84]done[/] [#8a93a6]~${usd:.2f} · saved in data/builds/ · "
+                                 + (f"ctrl+b adds the {missing} missing to the cart · " if missing else "")
+                                 + "type to follow up[/]")
         except ImportError:
             self.ui(self.status, "[#ff6b6b]needs the agent extra: uv sync --extra agent[/]")
-        except Exception as e:  # missing API key, network, model declined…
+        except Exception as e:  # bad API key, network, model declined…
             self.ui(self.status, f"[#ff6b6b]{type(e).__name__}: {str(e)[:150]}[/]")
         finally:
             self.busy = False

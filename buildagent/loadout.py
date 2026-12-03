@@ -32,16 +32,15 @@ SHARD_STATS = {"ArchonCrystalUpgradeWarframeAbilityStrength": ("strength", 10),
                "ArchonCrystalUpgradeWarframeAbilityStrengthMythic": ("strength", 15),
                "ArchonCrystalUpgradeWarframeAbilityDuration": ("duration", 10),
                "ArchonCrystalUpgradeWarframeAbilityDurationMythic": ("duration", 15)}
-HIGH_RANK = ("KuvaLich", "InfestedLich", "BoardExec")  # Kuva / Coda / Tenet: rank 40
 
 
 def load_inventory():
     return json.load(open(DATA / "inventory.json"))
 
 
-def item_rank(entry, db):
+def item_rank(entry, db, info=None):
     per_rank = 1000 if db == "Warframes" else 500
-    cap = 40 if any(k in entry["ItemType"] for k in HIGH_RANK) else 30
+    cap = (info or {}).get("maxLevelCap", 30)  # Kuva / Tenet / Coda / Paracesis: 40
     xp = entry.get("XP", 0)
     n = 0
     while n < cap and per_rank * (n + 1) ** 2 <= xp:
@@ -116,8 +115,26 @@ def shard_stats(shard_names):
     return out
 
 
+_owned_cache = {}
+
+
 def owned_items(inv=None):
-    inv = inv or load_inventory()
+    if inv is None:  # parsed once per inventory file version, not per tool call
+        try:
+            stamp = (DATA / "inventory.json").stat().st_mtime
+        except OSError:
+            stamp = None
+        key = (stamp, load_inventory)  # a stubbed loader (tests) is another version
+        if stamp is not None and _owned_cache.get("key") == key:
+            return _owned_cache["items"]
+        items = _owned_items(load_inventory())
+        if stamp is not None:
+            _owned_cache.update(key=key, items=items)
+        return items
+    return _owned_items(inv)
+
+
+def _owned_items(inv):
     copies = upgrade_names(inv)
     db = gamedata.items()
     out = []
@@ -129,7 +146,7 @@ def owned_items(inv=None):
             features = e.get("Features") or 0
             out.append({
                 "name": info["name"], "uniqueName": e["ItemType"], "kind": kind,
-                "type": info.get("type"), "rank": item_rank(e, kind),
+                "type": info.get("type"), "rank": item_rank(e, kind, info),
                 "reactor": bool(features & FEATURE_REACTOR),
                 "exilus": bool(features & FEATURE_EXILUS) or kind == "Warframes",
                 "arcaneSlot": kind == "Warframes" or bool(features & FEATURE_ARCANE),

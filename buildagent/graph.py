@@ -22,7 +22,13 @@ BRANCHES = ("meta", "community", "mechanics", "overframe")
 MAX_FIXES = 2
 
 
+RESET = "__reset__"
+
+
 def merge(a, b):
+    """Research per branch; {RESET: True} clears it (the item changed)."""
+    if (b or {}).get(RESET):
+        return {k: v for k, v in b.items() if k != RESET}
     return {**(a or {}), **(b or {})}
 
 
@@ -93,9 +99,12 @@ def intake(state, config):
             gamedata.find_item(owned["name"])):
         item = gamedata.find_item(owned["name"])
     t.update(item=item["name"], uniqueName=item["uniqueName"], kind=item["db"])
+    out = {"target": t, "history": [state["query"]], "tries": 0, "feedback": ""}
     if prev and prev.get("uniqueName") != t["uniqueName"]:
+        # another item: nothing found or built for the old one applies
         t["follow_up"] = False
-    return {"target": t, "history": [state["query"]], "tries": 0, "feedback": ""}
+        out.update(research={RESET: True}, builds=None)
+    return out
 
 
 # ---- context -----------------------------------------------------------------
@@ -240,7 +249,8 @@ def run_research(state, config):
                              stop_tool="report_findings",
                              on_progress=lambda s: _progress(config, f"{branch}: {s}"))
     except llm.AgentError as e:  # one source failing shouldn't sink the build
-        return {"research": {branch: {"summary": f"failed: {e}", "findings": []}}}
+        return {"research": {branch: {"summary": f"failed: {e}", "findings": []}},
+                **({"usage": {llm.FAST: e.usage}} if e.usage else {})}
     if isinstance(out, str):
         out = {"summary": out, "findings": []}
     return {"research": {branch: out}, "usage": {llm.FAST: usage}}
@@ -399,7 +409,7 @@ def price(state, config):
 
 def finish(state, config):
     md = report.render(state)
-    report.save(state, md)
+    report.save(state, md, thread=(config or {}).get("configurable", {}).get("thread_id"))
     return {"report": md}
 
 

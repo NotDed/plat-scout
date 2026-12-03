@@ -294,9 +294,19 @@ Make up to two builds:
 Helminth: suggest subsuming only abilities in helminthAbilitiesUnlocked, or call it out as a
 farm goal.
 
-Run validate_build on every build and fix every violation before submitting. The validator
-places mods in the best slots itself, so slot numbers 0-7 only need to be distinct. Use
-mod_info when you need a mod's exact numbers. Then call submit_builds once. Explain each mod
+Mod order matters on weapons. Slots 0-7 are the in-game reading order (top row 0-3, bottom
+row 4-7), and elemental mods combine in that order, then with the weapon's own element: each
+new primary element pairs with the first unpaired one (Cold+Toxin = Viral, Heat+Toxin = Gas,
+Electricity+Toxin = Corrosive, Cold+Electricity = Magnetic, Heat+Electricity = Radiation,
+Heat+Cold = Blast). Choose the slot numbers of elemental mods on purpose, and give every
+weapon build its "elements" (the damage types the order makes, e.g. ["Viral", "Heat"]). The
+validator keeps elemental mods in your order, moves only the other mods to save capacity,
+reports the elements the order really makes, and rejects a build whose order doesn't make
+what "elements" says. currentBuild.check.elements is what the player runs now. On warframes
+the order of mods doesn't matter.
+
+Run validate_build on every build and fix every violation before submitting. Use mod_info
+when you need a mod's exact numbers. Then call submit_builds once. Explain each mod
 in one line, cite the findings that support non-obvious picks (url + date), and say plainly
 where the community disagrees or the evidence is thin."""
 
@@ -308,10 +318,12 @@ BUILD_SCHEMA = {
         "mods": {"type": "array", "items": {
             "type": "object", "required": ["slot", "name", "rank"],
             "properties": {"slot": {"type": ["integer", "string"],
-                                    "description": "0-7, 'aura', 'stance' or 'exilus'"},
+                                    "description": "0-7 in reading order (it sets elemental order on weapons), 'aura', 'stance' or 'exilus'"},
                            "name": {"type": "string"}, "rank": {"type": "integer"},
                            "why": {"type": "string"}}}},
         "arcanes": {"type": "array", "items": {"type": "string"}},
+        "elements": {"type": "array", "items": {"type": "string"},
+                     "description": "weapons: damage types the elemental mod order makes, e.g. [\"Viral\", \"Heat\"]"},
         "forma": {"type": "object", "additionalProperties": {"type": "string"},
                   "description": "slot -> polarity to forma it to"},
         "reactor": {"type": "boolean"},
@@ -345,7 +357,11 @@ def synthesize(state, config):
 
     def validate_build(build):
         r = rules.validate({**build, "item": t["item"]}, owned, owned_mods, current)
-        return {k: r[k] for k in ("ok", "capacity", "used", "violations", "gaps", "placement", "stats") if k in r}
+        out = {k: r[k] for k in ("ok", "capacity", "used", "violations", "gaps", "stats") if k in r}
+        out["slots"] = {k: f"{v['name']} ({v.get('pol') or 'no polarity'})" for k, v in r.get("layout", {}).items()}
+        if "elements" in r:
+            out["elements"] = " + ".join(f"{e['type']} ({', '.join(e['from'])})" for e in r["elements"]) or "none"
+        return out
 
     def mod_info(names):
         out = []

@@ -34,9 +34,11 @@ def ask(query, thread=None, effort="high", no_research=False, on_progress=None):
         "builds": {"builds": [{"title": "Best with what you own", "arcanes": ["Arcane Energize"],
                                "mods": [{"slot": 0, "name": "Intensify", "rank": 5}]}]},
         "checks": [{"ok": True, "used": 20, "capacity": 60, "kind": "Warframes", "layout": layout,
-                    "slots": {"0": "madurai", "1": "madurai", "aura": "madurai"}, "forma": {}, "gaps": []}],
+                    "slots": {"0": "madurai", "1": "madurai", "aura": "madurai"}, "forma": {}, "gaps": [],
+                    "elements": [{"type": "Viral", "from": ["Malignant Force", "Primed Cryo Rounds"]}]}],
         "current": {"mods": [{"slot": 0, "name": "Intensify", "rank": 5},
-                             {"slot": 1, "name": "Continuity", "rank": 5}], "arcanes": []},
+                             {"slot": 1, "name": "Continuity", "rank": 5}], "arcanes": [],
+                    "check": {"elements": [{"type": "Magnetic", "from": []}, {"type": "Radiation", "from": []}]}},
         "inventoryDate": "2026-10-15",
         "gaps": [{"kind": "mod", "name": "Primed Continuity", "slug": "primed_continuity",
                   "buyRank": 0, "price": 12}]}))

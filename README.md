@@ -185,7 +185,14 @@ the last inventory update): yellow = change this slot ("▲ was Continuity"),
 green = already like this, red = you don't own it (with its price), ↑ = rank it
 up, "forma→V" = polarize that slot. Mods are placed in the slots they already
 sit in whenever that costs nothing extra, so you move as little as possible.
-`ctrl+g` switches to the text card. It's only a picture: plat-scout never
+On weapons, slot order is respected: elements combine in reading order (slots
+1–8), then with the weapon's own element, so the validator never moves
+elemental mods out of the order the build gives. If keeping that order costs
+capacity, it shows (forma or a swap) instead of quietly reshuffling. Each
+elemental mod shows its element, and the diagram shows what the order makes
+("ELEMENTS Viral + Heat") next to what you run now ("was Magnetic +
+Radiation"). A build that claims elements its order doesn't make is sent back to
+the agent to fix. `ctrl+g` switches to the text card. It's only a picture: plat-scout never
 changes anything in the game, you copy it in yourself.
 
 Builds from the TUI run as their own background process: close the window or

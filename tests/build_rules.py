@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from buildagent import rules  # noqa: E402
+from buildagent import gamedata, rules  # noqa: E402
 
 # rank 30 Saryn Prime with a reactor, no forma
 SARYN = {"name": "Saryn Prime", "rank": 30, "reactor": True, "exilus": True, "arcaneSlot": True,
@@ -101,5 +101,33 @@ assert again["used"] == check(build)["used"]
 # forma'd slots are listed, exilus is keyed
 r = check({"mods": [{"slot": "exilus", "name": "Power Drift", "rank": 5}], "forma": {"4": "naramon"}})
 assert r["forma"] == {"4": "naramon"} and r["layout"]["exilus"]["name"] == "Power Drift", r
+
+# weapons: elemental mods keep their slot order even when swapping them would save capacity
+mf, cryo = gamedata.find_mod("Malignant Force"), gamedata.find_mod("Primed Cryo Rounds")
+assert mf["polarity"] != cryo["polarity"]
+# every slot fits Primed Cryo Rounds except the last, which fits Malignant Force: the cheap layout
+# would be Cryo first, Malignant Force last (Viral either way for two mods, but order is order)
+POLS = {i: cryo["polarity"] for i in range(7)} | {7: mf["polarity"]}
+GUN = {"name": "Acceltra Prime", "rank": 30, "reactor": True, "exilus": True, "arcaneSlot": True, "forma": 0,
+       "shards": [], "polarities": POLS}
+gun = lambda mods, **kw: rules.validate({"item": "Acceltra Prime", "mods": mods, **kw}, GUN, {})
+viral = [{"slot": 0, "name": "Malignant Force", "rank": 3}, {"slot": 1, "name": "Primed Cryo Rounds", "rank": 10}]
+r = gun(viral)
+where = {v["name"]: int(k) for k, v in r["layout"].items() if k.isdigit()}
+assert where["Malignant Force"] < where["Primed Cryo Rounds"], where
+assert [e["type"] for e in r["elements"]] == ["Viral"]
+swapped = rules.place([(cryo, 10), (mf, 3)], POLS)
+assert r["used"] > swapped[0], (r["used"], swapped)  # keeping the order costs more, shown honestly
+
+# the build says which elements it wants; the wrong order is a violation that names the fix
+heat = [{"slot": 0, "name": "Malignant Force", "rank": 3}, {"slot": 1, "name": "Hellfire", "rank": 5},
+        {"slot": 2, "name": "Primed Cryo Rounds", "rank": 10}]
+bad = gun(heat, elements=["Viral", "Heat"])
+assert any("slot order makes Gas + Cold" in v for v in bad["violations"]), bad["violations"]
+good = gun([heat[0], heat[2] | {"slot": 1}, heat[1] | {"slot": 2}], elements=["Viral", "Heat"])
+assert not good["violations"] and [e["type"] for e in good["elements"]] == ["Viral", "Heat"], good
+
+# frames: no elements, mods still go wherever is cheapest
+assert "elements" not in ok
 
 print("build rules: ok")

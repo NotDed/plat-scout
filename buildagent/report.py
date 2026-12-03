@@ -64,9 +64,21 @@ def render(state):
                          f"Range {s['range']}% · Efficiency {s['efficiency']}%")
         lines.append("")
         placement = check.get("placement", {})
-        for m in sorted(b["mods"], key=lambda m: _slot(m["slot"])):
-            where = m["slot"] if not str(m["slot"]).isdigit() else (placement.get(m["name"]) or "") + " slot"
+        at = {v["name"]: (int(k), v.get("pol")) for k, v in (check.get("layout") or {}).items() if k.isdigit()}
+        def slot_of(m):  # where it really goes: the validator's layout (keeps elemental order)
+            return at[m["name"]][0] if m["name"] in at else _slot(m["slot"])
+        for m in sorted(b["mods"], key=slot_of):
+            if not str(m["slot"]).isdigit():
+                where = m["slot"]
+            elif m["name"] in at:
+                i, pol = at[m["name"]]
+                where = f"slot {i + 1}" + (f", {pol}" if pol else "")
+            else:
+                where = (placement.get(m["name"]) or "") + " slot"
             lines.append(f"- **{m['name']}** r{m['rank']} ({where}) — {m.get('why', '')}")
+        if check.get("elements") is not None:
+            made = " + ".join(f"{e['type']} ({' + '.join(e['from'])})" for e in check["elements"]) or "none"
+            lines.append(f"- Elements, in slot order: {made}")
         if b.get("arcanes"):
             lines.append(f"- Arcanes: {', '.join(b['arcanes'])}")
         if b.get("helminth"):

@@ -107,6 +107,8 @@ async def main():
         assert len(cells) == 10, cells  # aura, exilus, 8 slots
         assert "was Continuity" in cells["2 V"] and "✗12p" in cells["2 V"], cells
         assert "was" not in cells["1 V"] and "empty" in cells["3"], cells
+        foot = str(screen.query_one(".grid-foot").render())
+        assert "ELEMENTS  Viral" in foot and "was Magnetic + Radiation" in foot, foot
         await pilot.press("ctrl+g")
         assert screen.query_one("#build-view").current == "build-out"
         assert json.loads(alerts.SETTINGS.read_text())["build"]["view"] == "text"

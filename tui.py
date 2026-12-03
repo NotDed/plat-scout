@@ -1098,6 +1098,19 @@ POLARITY_MARK = {"madurai": "V", "vazarin": "D", "naramon": "—", "zenurik": "=
                  "penjaga": "Ψ", "umbra": "Ω", "any": "✱", "aura": "✱"}
 
 
+ELEMENT_COLOR = {"Heat": "#ff8c42", "Cold": "#7fd8ff", "Electricity": "#c792ea", "Toxin": "#8be04e",
+                 "Viral": "#e06c9f", "Corrosive": "#c3e88d", "Gas": "#9ccc65", "Magnetic": "#82aaff",
+                 "Radiation": "#ffcb6b", "Blast": "#f78c6c"}
+
+
+def element_tag(name):
+    return f"[{ELEMENT_COLOR.get(name, '#e8eefc')}]{name}[/]"
+
+
+def elements_line(result):
+    return " + ".join(element_tag(e["type"]) for e in result or []) or "[#5b6680]none[/]"
+
+
 def pol_mark(pol):
     return POLARITY_MARK.get(pol or "", "·")
 
@@ -1125,6 +1138,7 @@ class SlotGrid(Vertical):
         self.build, self.check = build, check or {}
         self.current = {str(m["slot"]): m for m in (current or {}).get("mods") or []}
         self.current_arcanes = (current or {}).get("arcanes") or []
+        self.current_check = (current or {}).get("check")
         self.has_current = current is not None
         self.gaps = {}
         for g in (gaps or []) + (self.check.get("gaps") or []):
@@ -1160,7 +1174,9 @@ class SlotGrid(Vertical):
             notes.append(f"[#ff9f43]↑r{g['have']}[/]")
         if key in (self.check.get("forma") or {}):
             notes.append(f"[#9fd8ff]forma→{pol_mark(self.check['forma'][key])}[/]")
-        lines = [name, f"{rank}  {pol_mark(m.get('modPol'))}  {cost}", " ".join(notes)]
+        elem = " ".join(element_tag(e) for e in m.get("elements") or [])
+        lines = [name, f"{rank}  {pol_mark(m.get('modPol'))}  {cost}" + (f"  {elem}" if elem else ""),
+                 " ".join(notes)]
         w = Static(markup("\n".join(lines)),
                    classes="slot " + ("change" if changed else "same" if self.has_current else ""))
         w.border_title = head
@@ -1194,6 +1210,11 @@ class SlotGrid(Vertical):
                 return f"[reverse #e3c75b] {a} ▲ [/]"
             return f"[reverse #3ddc84] {a} [/]"
         foot = "[#8a93a6]ARCANES[/]  " + ("  ".join(chip(a) for a in arcanes) or "[#5b6680]none[/]")
+        if "elements" in c:  # weapons: what the slot order makes, vs what you run now
+            foot += "\n[#8a93a6]ELEMENTS[/]  " + elements_line(c["elements"]) + "  [#5b6680](in slot order)[/]"
+            was = (self.current_check or {}).get("elements")
+            if self.has_current and was is not None and [e["type"] for e in was] != [e["type"] for e in c["elements"]]:
+                foot += f"   [#e3c75b]▲ was[/] {elements_line(was)}"
         extras = []
         if self.build.get("helminth"):
             extras.append(f"helminth: {self.build['helminth']}")

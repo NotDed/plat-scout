@@ -14,7 +14,7 @@ violations; gaps are shown to you with prices.
 
 import math
 
-from . import gamedata, loadout
+from . import elements, gamedata, loadout
 
 SPECIAL = {"aura": "aura", "stance": "aura", "exilus": "exilus"}
 EFFICIENCY_CAP, DURATION_FLOOR, RANGE_FLOOR = 175, 12.5, 34
@@ -55,30 +55,34 @@ def bonus(mod, rank, slot_pol):
     return math.floor(b * 0.75 + 0.5)
 
 
-def place(normal, pols, current=None):
-    """Cheapest placement of the normal-slot mods into the 8 slots (you can
-    move mods between them freely, so only the polarity multiset matters).
-    Ties go to the slot a mod already sits in (current: name -> slot index), so
-    copying the build in game moves as few mods as possible.
+def place(normal, pols, current=None, ordered=()):
+    """Cheapest placement of the normal-slot mods into the 8 slots.
+    ordered: indexes (into normal) of mods whose relative order must stay as
+    given: on weapons, elemental mods combine in slot order, so they are never
+    shuffled to save capacity. Other mods go wherever is cheapest.
+    Ties: the slot a mod already sits in (current: name -> slot), then the order given.
     normal: [(mod, rank)]. Returns (total drain, [slot polarity per mod], [slot index per mod])."""
     slots = [pols.get(i) for i in range(8)]
-    current = current or {}
-    best = {0: (0, 0, [])}  # bitmask of used slots -> (cost, moves, slot indices chosen)
-    for mod, rank in normal:
+    current, ordered = current or {}, set(ordered)
+    # state: (used slots bitmask, slot of the last ordered mod) -> (cost, moves, drift, chosen)
+    best = {(0, -1): (0, 0, 0, [])}
+    for n, (mod, rank) in enumerate(normal):
         nxt = {}
-        for mask, (cost, moves, chosen) in best.items():
+        for (mask, last), (cost, moves, drift, chosen) in best.items():
             for i, pol in enumerate(slots):
-                if mask & (1 << i):
+                if mask & (1 << i) or (n in ordered and i <= last):
                     continue
-                c = cost + drain(mod, rank, pol)
-                mv = moves + (current.get(mod["name"]) != i)
-                m = mask | (1 << i)
-                if m not in nxt or (c, mv) < nxt[m][:2]:
-                    nxt[m] = (c, mv, chosen + [i])
+                key = (mask | (1 << i), i if n in ordered else last)
+                val = (cost + drain(mod, rank, pol), moves + (current.get(mod["name"]) != i),
+                       drift + abs(i - n), chosen + [i])
+                if key not in nxt or val[:3] < nxt[key][:3]:
+                    nxt[key] = val
         best = nxt
     if not normal:
         return 0, [], []
-    cost, _, idx = min(best.values(), key=lambda v: v[:2])
+    if not best:  # more mods than slots: validate already reports it
+        return 0, [None] * len(normal), list(range(len(normal)))
+    cost, _, _, idx = min(best.values(), key=lambda v: v[:3])
     return cost, [slots[i] for i in idx], idx
 
 
@@ -189,7 +193,7 @@ def validate(build, owned_item=None, owned_mods=None, current=None):
                 layout["exilus"] = {"name": name, "rank": want, "pol": pols.get(i),
                                     "drain": drain(mod, want, pols.get(i)), "modPol": mod.get("polarity")}
             else:
-                normal.append((mod, want))
+                normal.append((mod, want, i))
         frame_mods.append((mod, want))
 
         have = owned_mods.get(name.lower())
@@ -213,11 +217,28 @@ def validate(build, owned_item=None, owned_mods=None, current=None):
 
     if len(normal) > 8:
         violations.append(f"{len(normal)} mods in the 8 normal slots")
-    normal_drain, placed, where = place(normal[:8], pols, at)
+    # in the order the build gives them: on weapons that order decides the elements
+    normal = [(m, r) for m, r, _ in sorted(normal, key=lambda x: x[2])][:8]
+    ordered = [] if is_frame else [n for n, (m, _) in enumerate(normal) if elements.mod_elements(m)]
+    normal_drain, placed, where = place(normal, pols, at, ordered)
     used += normal_drain
     for (mod, want), pol, i in zip(normal, placed, where):
         layout[str(i)] = {"name": mod["name"], "rank": want, "pol": pol,
-                          "drain": drain(mod, want, pol), "modPol": mod.get("polarity")}
+                          "drain": drain(mod, want, pol), "modPol": mod.get("polarity"),
+                          "elements": elements.mod_elements(mod)}
+    made = None
+    if not is_frame:
+        seq = [(e, layout[str(i)]["name"]) for i in range(8) if str(i) in layout
+               for e in layout[str(i)]["elements"]]
+        made = elements.combine(seq, elements.innate(item))
+        wanted = build.get("elements")
+        if wanted is not None:
+            norm = lambda xs: sorted(str(x).strip().lower() for x in xs)
+            if norm(wanted) != norm(e["type"] for e in made):
+                order = " → ".join(f"{n} ({e})" for e, n in seq) or "no elemental mods"
+                violations.append(f"slot order makes {elements.label(made)}, the build says "
+                                  f"{' + '.join(wanted) or 'none'}: elemental mods in slot order are "
+                                  f"{order}; reorder them or fix 'elements'")
     if used > capacity:
         violations.append(f"capacity {used}/{capacity}: over by {used - capacity}"
                           " (forma a slot, use a lower rank, or swap a mod)")
@@ -225,7 +246,8 @@ def validate(build, owned_item=None, owned_mods=None, current=None):
            "placement": {m["name"]: pol or "none" for (m, _), pol in zip(normal, placed)},
            "violations": violations, "gaps": gaps, "layout": layout, "forma": formaed,
            "slots": {str(k): v for k, v in pols.items()},
-           "kind": item["db"], "arcanes": [a for a in arcanes]}
+           "kind": item["db"], "arcanes": [a for a in arcanes],
+           **({"elements": made} if made is not None else {})}
     if is_frame:
         out["stats"] = frame_stats(frame_mods, shards)
     return out

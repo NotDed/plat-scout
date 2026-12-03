@@ -22,26 +22,36 @@ def estimate(effort="high", research=True, follow_up=False):
     return lo, hi
 
 
-def ask(query, thread=None, effort="high", no_research=False, on_progress=None):
-    """Run the agent. Same thread = follow-up on the previous build.
-    Returns (final state, thread id, estimated USD)."""
+def _run(thread, graph_input, on_progress):
     from langgraph.checkpoint.sqlite import SqliteSaver
 
     from . import llm
     from .graph import build_graph
 
-    thread = thread or uuid.uuid4().hex[:8]
     conn = sqlite3.connect(DB, check_same_thread=False)
     try:
         graph = build_graph(SqliteSaver(conn))
         config = {"configurable": {"thread_id": thread, "on_progress": on_progress},
                   "recursion_limit": 40}
-        state = graph.invoke({"query": query, "options": {"effort": effort, "no_research": no_research}},
-                             config)
+        state = graph.invoke(graph_input, config)
     finally:
         conn.close()
     usd = sum(llm.cost(u, model) for model, u in (state.get("usage") or {}).items())
     return state, thread, usd
+
+
+def ask(query, thread=None, effort="high", no_research=False, on_progress=None):
+    """Run the agent. Same thread = follow-up on the previous build.
+    Returns (final state, thread id, estimated USD)."""
+    thread = thread or uuid.uuid4().hex[:8]
+    return _run(thread, {"query": query, "options": {"effort": effort, "no_research": no_research}},
+                on_progress)
+
+
+def resume(thread, on_progress=None):
+    """Finish a build that stopped (cancelled, crashed) from its last checkpoint:
+    steps that already finished, research included, aren't run or paid again."""
+    return _run(thread, None, on_progress)
 
 
 def dry(name):

@@ -1095,7 +1095,8 @@ class BuildListScreen(ModalScreen):
 
 
 class BuildScreen(ModalScreen):
-    """Build expert: ask for a build, follow up to tweak it. Runs the agent in a thread."""
+    """Build expert. Each question runs as a background job (buildagent/jobs.py), so
+    closing this screen or quitting the TUI never loses a build; this screen follows it."""
     CSS = """
     BuildScreen { align: center middle; background: #0b0f17 70%; }
     #build { width: 120; height: 92%; border: round #3ddc84; background: #0f1522; padding: 0 1; }
@@ -1108,24 +1109,33 @@ class BuildScreen(ModalScreen):
                 Binding("ctrl+n", "new", "New build", priority=True),
                 Binding("ctrl+e", "effort", "Effort", priority=True),
                 Binding("ctrl+r", "research", "Research", priority=True),
+                Binding("ctrl+x", "cancel", "Cancel build", priority=True),
+                Binding("ctrl+u", "resume", "Finish stopped build", priority=True),
                 Binding("ctrl+b", "cart", "Missing to cart", priority=True),
                 Binding("ctrl+o", "past", "Past builds", priority=True),
                 Binding("ctrl+k", "key", "API key", priority=True)]
     AUTO_FOCUS = "#build-ask"
     HELP = ("Ask for a build, e.g. **saryn prime steel path** or **kuva bramma for netracells**.\n\n"
-            "It reads your inventory, researches the current meta (guides, Reddit, forums, wiki, "
+            "It reads your inventory, researches the current meta (guides, forums, wiki, "
             "Overframe), and checks every build against capacity, polarities and slot rules. "
             "Follow up to tweak it (*swap Blind Rage for something cheaper*).\n\n"
+            "Builds run in the background: close this window or quit plat-scout and it keeps "
+            "going; you get a notification when it's ready.\n\n"
             "- **ctrl+e** effort (how hard the build step thinks) · **ctrl+r** web research on/off\n"
+            "- **ctrl+x** cancel the running build · **ctrl+u** finish a stopped one where it left off\n"
             "- **ctrl+b** add what the build is missing to the BUY tab cart\n"
             "- **ctrl+o** past builds · **ctrl+n** new conversation · **ctrl+k** API key")
 
     def __init__(self):
         super().__init__()
-        self.thread, self.busy, self.state = None, False, None
+        self.thread, self.state, self.job = None, None, None
         opts = alerts.settings().get("build") or {}
         self.effort = opts.get("effort") if opts.get("effort") in ("low", "medium", "high", "xhigh") else "high"
         self.research = opts.get("research", True) is not False
+
+    @property
+    def busy(self):
+        return bool(self.job and self.job["status"] == "running")
 
     def compose(self) -> ComposeResult:
         from textual.containers import VerticalScroll
@@ -1134,14 +1144,69 @@ class BuildScreen(ModalScreen):
             with VerticalScroll(id="build-out"):
                 yield Markdown(self.HELP, id="build-md")
             yield Static(id="build-status")
-            yield Input(placeholder="what should I build?  (enter to ask · esc close)", id="build-ask")
+            yield Input(placeholder="what should I build?  (enter to ask · esc close, it keeps running)",
+                        id="build-ask")
             yield Static(id="build-opts")
 
     def on_mount(self):
+        from buildagent import jobs
+        self.job = jobs.latest()
+        if self.job:
+            self.thread = self.job["thread"]
+            self.follow(first=True)
         self.show_opts()
         if not self.has_key():
             self.status("[#ff6b6b]no Claude API key yet:[/] press [b]ctrl+k[/] to set it")
+        self.set_interval(1, self.follow)
 
+    # ---- following the background job ------------------------------------
+    def follow(self, first=False):
+        """Called every second: progress while it runs, the card when it's done."""
+        from buildagent import jobs
+        if not self.job:
+            return
+        before = self.job["status"]
+        job = jobs.get(self.job["id"]) or self.job
+        self.job = job
+        st = job["status"]
+        if st == "running":
+            note = (jobs.tail(job["id"]) or ["starting"])[-1]
+            self.status(f"[#3ddc84]⋯[/] [#8a93a6]{note[:110]}[/]   [#5b6680]ctrl+x cancel[/]")
+            if first:
+                self.query_one("#build-md").update(f"Building **{job['query']}**…\n\n"
+                                                   "You can close this window or quit plat-scout: "
+                                                   "it keeps going and you get a notification.")
+            return
+        if not first and st == before:
+            return
+        self.show_opts()
+        if st == "done":
+            self.show_saved(job)
+            jobs.mark_seen(job["id"])
+        elif st == "failed":
+            self.status(f"[#ff6b6b]failed[/] [#8a93a6]· ctrl+u tries again from where it stopped[/]")
+            self.query_one("#build-md").update(f"## That didn't work\n\n**{job['query']}**\n\n```\n{job['error']}\n```")
+            jobs.mark_seen(job["id"])
+        elif st in ("stopped", "cancelled"):
+            why = "cancelled" if st == "cancelled" else "stopped (plat-scout or the computer quit under it)"
+            self.status(f"[#e3c75b]{why}:[/] [#8a93a6]{job['query'][:50]} · ctrl+u finishes it, keeping "
+                        f"what was already researched[/]")
+            jobs.mark_seen(job["id"])
+
+    def show_saved(self, job):
+        try:
+            saved = Path(job["saved"])
+            self.state = json.loads(saved.read_text())
+            self.query_one("#build-md").update(saved.with_suffix(".md").read_text())
+        except (OSError, TypeError, ValueError):
+            self.state = None
+        missing = sum(1 for g in (self.state or {}).get("gaps") or [] if g.get("slug"))
+        usd = f"~${job['usd']:.2f} · " if job.get("usd") is not None else ""
+        self.status(f"[#3ddc84]done[/] [#8a93a6]{usd}saved in data/builds/ · "
+                    + (f"ctrl+b adds the {missing} missing to the cart · " if missing else "")
+                    + "type to follow up[/]")
+
+    # ---- options ------------------------------------------------------------
     @staticmethod
     def has_key():
         from buildagent import llm
@@ -1166,23 +1231,9 @@ class BuildScreen(ModalScreen):
     def status(self, text):
         self.query_one("#build-status", Static).update(markup(text))
 
-    def ui(self, fn, *args):
-        """From the agent thread: update the screen unless it was closed (esc)."""
-        def apply():
-            if self.is_attached:
-                fn(*args)
-        try:
-            self.app.call_from_thread(apply)
-        except RuntimeError:
-            pass  # app already shutting down
-
-    def show_report(self, text):
-        self.query_one("#build-md").update(text)
-        self.show_opts()
-
     def action_new(self):
         if not self.busy:
-            self.thread, self.state = None, None
+            self.thread, self.state, self.job = None, None, None
             self.query_one("#build-md").update(self.HELP)
             self.status("[#8a93a6]new conversation[/]")
             self.show_opts()
@@ -1203,6 +1254,45 @@ class BuildScreen(ModalScreen):
         if self.has_key() and not self.busy:
             self.status("[#3ddc84]key set[/] [#8a93a6]· ask away[/]")
 
+    # ---- jobs -----------------------------------------------------------------
+    def action_cancel(self):
+        from buildagent import jobs
+        if not self.busy:
+            self.status("[#8a93a6]no build is running[/]")
+            return
+        jobs.cancel(self.job["id"])
+        self.job = jobs.get(self.job["id"])
+        self.status("[#e3c75b]cancelled[/] [#8a93a6]· ctrl+u finishes it later, keeping what was "
+                    "already researched[/]")
+
+    def action_resume(self):
+        from buildagent import jobs
+        if self.busy or not self.job or self.job["status"] not in ("stopped", "cancelled", "failed"):
+            self.status("[#8a93a6]nothing to finish: ctrl+u picks up a cancelled or stopped build[/]")
+            return
+        if not self.has_key():
+            self.status("[#ff6b6b]no Claude API key yet:[/] press [b]ctrl+k[/] to set it")
+            return
+        self.job = jobs.start(self.job["query"], thread=self.job["thread"], resume=True)
+        self.follow(first=True)
+
+    def on_input_submitted(self, event):
+        from buildagent import jobs
+        query = event.value.strip()
+        if not query:
+            return
+        if self.busy:
+            self.status("[#e3c75b]one build at a time:[/] [#8a93a6]ctrl+x cancels the running one[/]")
+            return
+        if not self.has_key():
+            self.status("[#ff6b6b]no Claude API key yet:[/] press [b]ctrl+k[/] to set it")
+            return
+        event.input.value = ""
+        self.job = jobs.start(query, thread=self.thread, effort=self.effort, no_research=not self.research)
+        self.thread = self.job["thread"]
+        self.follow(first=True)
+
+    # ---- cart / history ---------------------------------------------------------
     def action_cart(self):
         if self.busy or not self.state:
             self.status("[#8a93a6]ask for a build first, then ctrl+b adds what it's missing[/]")
@@ -1228,47 +1318,15 @@ class BuildScreen(ModalScreen):
             return
         try:
             self.query_one("#build-md").update(b["md"].read_text())
-        except OSError as e:
+            self.state = json.loads(b["md"].with_suffix(".json").read_text())
+        except (OSError, ValueError) as e:
             self.status(f"[#ff6b6b]{e}[/]")
             return
-        self.thread, self.state = b["thread"], None
+        self.thread, self.job = b["thread"], None
         self.status(f"[#3ddc84]{b['item']}[/] [#8a93a6]from {b['time']} · "
                     + ("type to keep tweaking it[/]" if b["thread"] else "saved without its conversation: "
                        "a question starts a new one[/]"))
         self.show_opts()
-
-    def on_input_submitted(self, event):
-        query = event.value.strip()
-        if not query or self.busy:
-            return
-        if not self.has_key():
-            self.status("[#ff6b6b]no Claude API key yet:[/] press [b]ctrl+k[/] to set it")
-            return
-        self.busy = True  # before the worker starts: a second enter can't start another
-        event.input.value = ""
-        self.ask(query)
-
-    @work(exclusive=True, thread=True)
-    def ask(self, query):
-        progress = lambda text: self.ui(self.status, f"[#3ddc84]⋯[/] [#8a93a6]{text[:110]}[/]")
-        progress("starting")
-        try:
-            from buildagent import agent
-            state, self.thread, usd = agent.ask(query, thread=self.thread, effort=self.effort,
-                                                no_research=not self.research, on_progress=progress)
-            self.state = state
-            self.ui(self.show_report, state["report"])
-            missing = sum(1 for g in state.get("gaps") or [] if g.get("slug"))
-            self.ui(self.status, f"[#3ddc84]done[/] [#8a93a6]~${usd:.2f} · saved in data/builds/ · "
-                                 + (f"ctrl+b adds the {missing} missing to the cart · " if missing else "")
-                                 + "type to follow up[/]")
-        except ImportError:
-            self.ui(self.status, "[#ff6b6b]needs the agent extra: uv sync --extra agent[/]")
-        except Exception as e:  # bad API key, network, model declined…
-            self.ui(self.status, f"[#ff6b6b]{type(e).__name__}[/] [#8a93a6]· full error above[/]")
-            self.ui(self.show_report, f"## That didn't work\n\n**{type(e).__name__}**\n\n```\n{e}\n```")
-        finally:
-            self.busy = False
 
 
 class PlatScout(App):
@@ -1374,6 +1432,7 @@ class PlatScout(App):
         self.load()
         self.query_one(DataTable).focus()  # otherwise the hidden search box grabs keys
         self.set_interval(3, self.reload_if_changed)  # follows a running scan
+        self.set_interval(3, self.watch_build)  # background builds: headline + "ready" alert
         self.game = gamelog.LogWatcher()
         self.set_interval(1.5, self.poll_game_log)  # whispers, invites, trades
 
@@ -1406,6 +1465,37 @@ class PlatScout(App):
         except (OSError, ValueError):
             self.meta, self.mtime = {}, None
         self.refresh_view()
+
+    build_running = False
+
+    def watch_build(self):
+        """A background build finished while its screen wasn't open: say so once."""
+        try:
+            from buildagent import jobs
+            job = jobs.latest()
+        except Exception:
+            return
+        running = bool(job and job["status"] == "running")
+        if running != self.build_running:
+            self.build_running = running
+            self.draw_headline()
+        if not job or running or job.get("seen") or isinstance(self.screen, BuildScreen):
+            return
+        jobs.mark_seen(job["id"])
+        if job["status"] == "done":
+            self.game_alert("done", f"build ready: {job.get('item') or job['query']}", "press 7")
+        elif job["status"] in ("failed", "stopped"):
+            self.notify(f"build {job['status']}: {job['query'][:40]} · press 7, ctrl+u finishes it",
+                        severity="warning", timeout=12)
+
+    def action_quit(self):
+        try:
+            from buildagent import jobs
+            job = jobs.running()
+        except Exception:
+            job = None
+        self.exit(message=f"build still running in the background: {job['query']} "
+                          "(plat-scout tui → 7 to see it)" if job else None)
 
     def reload_if_changed(self):
         try:
@@ -1830,7 +1920,7 @@ class PlatScout(App):
         label = SPECIAL[self.kind][1] if special else RANKINGS[self.ranking][2]
         tabs = "  ".join(f"[reverse b #9fd8ff] {key} {kind.upper()} [/]" if kind == self.kind
                          else f"[#e3c75b]{key}[/] [#5b6680]{kind.upper()}[/]" for key, kind in TABS) \
-            + "  [#e3c75b]7[/] [#5b6680]BUILDS[/]"
+            + ("  [#e3c75b]7[/] [b #3ddc84]⚒ BUILDING[/]" if self.build_running else "  [#e3c75b]7[/] [#5b6680]BUILDS[/]")
         ranks = "[#e3c75b]v[/] " + "  ".join(
             f"[b #e3c75b]{name}[/]" if key == self.ranking else f"[#5b6680]{name}[/]"
             for key, name in self.rank_order())

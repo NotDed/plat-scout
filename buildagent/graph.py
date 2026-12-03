@@ -54,6 +54,7 @@ class State(TypedDict, total=False):
     tries: int
     gaps: list
     report: str
+    saved: str             # data/builds/<item>-<time>.json
     usage: Annotated[dict, add_usage]
 
 
@@ -427,8 +428,8 @@ def price(state, config):
 
 def finish(state, config):
     md = report.render(state)
-    report.save(state, md, thread=(config or {}).get("configurable", {}).get("thread_id"))
-    return {"report": md}
+    path = report.save(state, md, thread=(config or {}).get("configurable", {}).get("thread_id"))
+    return {"report": md, "saved": str(path.with_suffix(".json"))}
 
 
 def build_graph(checkpointer=None):

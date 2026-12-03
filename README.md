@@ -166,6 +166,9 @@ An AI agent (LangGraph + Claude API) that builds from your actual inventory:
     plat-scout build --thread <id> "swap blind rage for something cheaper"
     plat-scout build --cart "kuva bramma"              # also add what it's missing to the BUY tab cart
     plat-scout build --list                            # past builds and their thread ids
+    plat-scout build --cancel                          # stop the build running in the background
+    plat-scout build --resume                          # finish a cancelled/stopped one where it left off
+    plat-scout build --check                           # key + every request accepted? (nothing billed)
     plat-scout build --dry "saryn prime"               # no AI: what you own + current build check
 
 In the TUI (`7`): `ctrl+k` API key (saved in `data/anthropic-key`, git-ignored,
@@ -174,6 +177,13 @@ checked right away), `ctrl+e` effort (low → xhigh), `ctrl+r` web research on/o
 `ctrl+b` adds the missing tradable mods and arcanes to the BUY tab cart at rank 0,
 `ctrl+o` opens a past build and continues its conversation, `ctrl+n` starts a new
 one. While it works, the status line shows the model's own progress notes.
+
+Builds from the TUI run as their own background process: close the window or
+quit plat-scout and it keeps going (the header shows **⚒ BUILDING**); when it's
+ready you get a sound and a notification, and `7` shows the card. `ctrl+x`
+cancels it; `ctrl+u` finishes a cancelled, failed or interrupted build from where
+it stopped, without paying for the research again (steps are checkpointed in
+`data/builds.sqlite`). Jobs live in `data/builds/jobs/` (the last 20 are kept).
 
 How it works:
 1. **Reads your request** (Sonnet): item, content, playstyle.

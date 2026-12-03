@@ -1,56 +1,50 @@
-"""TUI: 7 opens the build expert. API key menu, effort / research toggles, a
-question runs the (stubbed) agent, follow-ups reuse the thread, missing parts
-go to the cart, past builds reopen their conversation.
+"""TUI: 7 opens the build expert. API key menu, effort / research toggles, builds
+run as background processes (tests/fake_build_worker.py, no Claude): closing the
+screen keeps them going and the app says when one is ready; ctrl+x cancels,
+ctrl+u finishes a stopped one; missing parts go to the cart; past builds reopen.
 
   .venv/bin/python tests/build_screen.py
 """
 import asyncio
 import json
+import os
 import shutil
 import sys
 import tempfile
-import threading
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+TMP = Path(tempfile.mkdtemp(prefix="plat-scout-build-"))
+os.environ["PLAT_SCOUT_JOBS"] = str(TMP / "jobs")
+os.environ["FAKE_SLOW"] = "5"
+os.environ.pop("ANTHROPIC_API_KEY", None)
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 import alerts  # noqa: E402
 import buying  # noqa: E402
 import tui  # noqa: E402
-from buildagent import agent, llm  # noqa: E402
+from buildagent import agent, jobs, llm  # noqa: E402
 
-TMP = Path(tempfile.mkdtemp(prefix="plat-scout-build-"))
 alerts.SETTINGS = TMP / "settings.json"
+alerts.alert = lambda *a, **k: "muted"  # no real sounds
 buying.CART = TMP / "cart.json"
 llm.KEY_FILE = TMP / "anthropic-key"
-llm.os.environ.pop("ANTHROPIC_API_KEY", None)
 checked = []
 llm.check_key = lambda: checked.append(llm.KEY_FILE.read_text())
-
-asked = []
-release = threading.Event()
-GAPS = [{"kind": "mod", "name": "Primed Continuity", "slug": "primed_continuity", "buyRank": 0, "price": 12},
-        {"kind": "rank_up", "name": "Intensify", "rank": 5, "have": 3},
-        {"kind": "mod", "name": "Umbral Intensify", "note": "not tradable: farm it"}]
-
-
-def fake_ask(query, thread=None, effort="high", no_research=False, on_progress=None):
-    asked.append((query, thread, effort, no_research))
-    if query == "slow":  # still running when the screen is closed
-        release.wait(5)
-    on_progress("researching: meta")
-    return {"report": f"# Saryn Prime\n\nbuild for {query}", "gaps": GAPS}, "t1", 0.42
-
-
-agent.ask = fake_ask
 agent.preflight = lambda: []
+
+real_start = jobs.start
+jobs.start = lambda *a, **k: real_start(*a, **k, cmd=lambda job_id: [
+    sys.executable, str(ROOT / "tests" / "fake_build_worker.py"), job_id])
+
 old_md = TMP / "old.md"
 old_md.write_text("# Old Excalibur build")
+old_md.with_suffix(".json").write_text(json.dumps({"gaps": []}))
 agent.past_builds = lambda: [{"item": "Excalibur", "query": "exca", "time": "2026-11-30 10:00",
                               "usd": 0.5, "thread": "old1", "md": old_md, "mtime": 1}]
 
 
-async def until(pilot, cond, tries=50):
-    for _ in range(tries):
+async def until(pilot, cond, secs=8):
+    for _ in range(int(secs / 0.05)):
         await pilot.pause(0.05)
         if cond():
             return True
@@ -59,6 +53,15 @@ async def until(pilot, cond, tries=50):
 
 def text(screen, wid):
     return str(screen.query_one(wid).render())
+
+
+def saved_of(job):
+    return json.loads(Path(jobs.get(job["id"])["saved"]).read_text())
+
+
+async def ask(pilot, screen, query):
+    screen.query_one("#build-ask").value = query
+    await pilot.press("enter")
 
 
 async def main():
@@ -70,9 +73,8 @@ async def main():
 
         # no key: asking is blocked and says how to set one
         assert "ctrl+k" in text(screen, "#build-status")
-        screen.query_one("#build-ask").value = "saryn"
-        await pilot.press("enter")
-        assert not asked and "ctrl+k" in text(screen, "#build-status")
+        await ask(pilot, screen, "saryn")
+        assert jobs.latest() is None and "ctrl+k" in text(screen, "#build-status")
 
         # ctrl+k: paste the key, enter saves (600) and checks it
         await pilot.press("ctrl+k")
@@ -85,58 +87,68 @@ async def main():
         await pilot.press("escape")
         assert await until(pilot, lambda: app.screen is screen)
 
-        # toggles: shown with a cost estimate, saved, and passed to the agent
-        assert "effort high" in text(screen, "#build-opts") and "research on" in text(screen, "#build-opts")
+        # toggles: shown with a cost estimate, saved, and passed to the build
         await pilot.press("ctrl+e")  # high -> xhigh
         await pilot.press("ctrl+r")  # research off
         opts = text(screen, "#build-opts")
         assert "effort xhigh" in opts and "research off" in opts and "~$" in opts, opts
         assert json.loads(alerts.SETTINGS.read_text())["build"] == {"effort": "xhigh", "research": False}
 
-        for q in ("saryn steel path", "cheaper please"):
-            screen.query_one("#build-ask").value = q
-            await pilot.press("enter")
-            assert await until(pilot, lambda: not screen.busy and asked and asked[-1][0] == q)
-            await pilot.pause(0.1)
+        # a build runs in the background and its card shows when done
+        await ask(pilot, screen, "saryn steel path")
+        first = jobs.latest()
+        assert await until(pilot, lambda: "done" in text(screen, "#build-status"))
         assert "$0.42" in text(screen, "#build-status")
-        assert asked == [("saryn steel path", None, "xhigh", True),
-                         ("cheaper please", "t1", "xhigh", True)], asked
+        b = saved_of(first)
+        assert (b["effort"], b["no_research"]) == ("xhigh", True), b
+        # follow-up: same thread
+        await ask(pilot, screen, "cheaper please")
+        assert await until(pilot, lambda: jobs.latest()["status"] == "done"
+                           and jobs.latest()["id"] != first["id"])
+        assert jobs.latest()["thread"] == first["thread"]
 
-        # ctrl+b: the tradable missing mod goes to the cart, nothing else
+        # ctrl+b: the missing mod goes to the cart
+        assert await until(pilot, lambda: not screen.busy and screen.state is not None)
         await pilot.press("ctrl+b")
-        cart = buying.load_cart()
-        assert [(x["slug"], x["rank"]) for x in cart] == [("primed_continuity", 0)], cart
-        assert "added 1" in text(screen, "#build-status")
+        assert [(x["slug"], x["rank"]) for x in buying.load_cart()] == [("primed_continuity", 0)]
+
+        # close the screen mid-build: it keeps going, the app says when it's ready
+        await ask(pilot, screen, "slow saryn")
+        assert await until(pilot, lambda: screen.busy)
+        await ask(pilot, screen, "another one")  # one at a time
+        assert "one build at a time" in text(screen, "#build-status")
+        await pilot.press("escape")
+        assert await until(pilot, lambda: app.build_running, secs=5)
+        slow = jobs.latest()
+        assert await until(pilot, lambda: jobs.get(slow["id"])["seen"], secs=10)  # notified
+        assert jobs.get(slow["id"])["status"] == "done" and not app.build_running
+        await pilot.press("7")
+        assert await until(pilot, lambda: isinstance(app.screen, tui.BuildScreen))
+        screen = app.screen
+        assert await until(pilot, lambda: "done" in text(screen, "#build-status"))
+
+        # ctrl+x cancels, ctrl+u finishes it from where it stopped
+        await ask(pilot, screen, "slow excalibur")
+        assert await until(pilot, lambda: screen.busy)
+        await pilot.press("ctrl+x")
+        assert await until(pilot, lambda: "cancelled" in text(screen, "#build-status"))
+        assert jobs.latest()["status"] == "cancelled"
+        await pilot.press("ctrl+u")
+        assert await until(pilot, lambda: jobs.latest()["resume"] and jobs.latest()["status"] == "done")
+        assert await until(pilot, lambda: not screen.busy and "done" in text(screen, "#build-status"))
 
         # ctrl+o: open a past build, the next question continues its thread
         await pilot.press("ctrl+o")
         assert await until(pilot, lambda: isinstance(app.screen, tui.BuildListScreen))
         await pilot.press("enter")
         assert await until(pilot, lambda: app.screen is screen and screen.thread == "old1")
-        screen.query_one("#build-ask").value = "more range"
-        await pilot.press("enter")
-        assert await until(pilot, lambda: asked[-1][:2] == ("more range", "old1"))
+        await ask(pilot, screen, "more range")
+        assert await until(pilot, lambda: jobs.latest()["thread"] == "old1")
         await until(pilot, lambda: not screen.busy)
 
         await pilot.press("ctrl+n")
         assert screen.thread is None
         await pilot.press("escape")
-        assert await until(pilot, lambda: not isinstance(app.screen, tui.BuildScreen))
-
-        # esc while the agent runs: the finished answer must not crash the app
-        await pilot.press("7")
-        assert await until(pilot, lambda: isinstance(app.screen, tui.BuildScreen))
-        screen = app.screen
-        screen.query_one("#build-ask").value = "slow"
-        await pilot.press("enter")
-        assert await until(pilot, lambda: asked[-1][0] == "slow")
-        assert screen.busy
-        await pilot.press("escape")
-        assert await until(pilot, lambda: not isinstance(app.screen, tui.BuildScreen))
-        release.set()
-        assert await until(pilot, lambda: not screen.busy)
-        await pilot.pause(0.2)
-        assert app.is_running
     shutil.rmtree(TMP)
     print("build screen: ok")
 

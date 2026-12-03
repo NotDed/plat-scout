@@ -102,6 +102,32 @@ assert state["target"]["item"].startswith("Excalibur"), state["target"]
 assert "Previous builds" not in calls["asks"][-1] and "Saryn runs strength" not in calls["asks"][-1]
 assert state["research"] == {}, state["research"]
 
+# interrupted at the build step (cancel, crash): resume finishes it without redoing research
+item_asked.append("saryn")
+crash = {"left": 1}
+synth_run = run
+
+
+def crashing_run(*a, **k):
+    if k.get("stop_tool") == "submit_builds" and crash["left"]:
+        crash["left"] -= 1
+        raise KeyboardInterrupt  # what a killed worker looks like from the graph's side
+    return synth_run(*a, **k)
+
+
+llm.run = crashing_run
+research_before = len(calls["research"])
+try:
+    agent.ask("saryn prime for eso", thread="crash1")
+    raise AssertionError("should have been interrupted")
+except KeyboardInterrupt:
+    pass
+research_done = len(calls["research"]) - research_before
+assert research_done == len(graph.BRANCHES), research_done
+state, _, usd = agent.resume("crash1")
+assert len(calls["research"]) - research_before == research_done, "research ran again on resume"
+assert state["report"] and state["saved"].endswith(".json") and usd > 0, state.get("saved")
+
 # a research branch that fails still counts what it spent
 def failing(model, system, content, tools=(), server_tools=(), effort="medium", stop_tool=None,
             on_progress=None):

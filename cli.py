@@ -117,7 +117,27 @@ def cmd_tui(a):
 
 
 def cmd_build(a):
-    from buildagent import agent
+    from buildagent import agent, jobs
+    if a.job:  # background worker started by the TUI
+        jobs.run_job(a.job)
+        return
+    if a.cancel:
+        job = jobs.running()
+        print(f"cancelled: {job['query']}" if job and jobs.cancel(job["id"]) else "no build is running")
+        return
+    if a.resume:
+        job = jobs.latest()
+        if not job or job["status"] not in ("stopped", "cancelled", "failed"):
+            sys.exit("no stopped build to finish")
+        print(f"finishing: {job['query']}", file=sys.stderr)
+        try:
+            state, thread, usd = agent.resume(job["thread"], on_progress=lambda s: print(f"  · {s}", file=sys.stderr))
+        except ImportError:
+            sys.exit("the build agent needs extra packages: uv sync --extra agent")
+        jobs.update(job["id"], status="done", usd=round(usd, 2), saved=state.get("saved"), seen=True,
+                    item=(state.get("target") or {}).get("item"))
+        print(state["report"])
+        return
     if a.list:
         if not agent.past_builds():
             print("no saved builds yet")
@@ -220,6 +240,10 @@ def main():
     s.add_argument("--dry", action="store_true", help="no AI: show what you own of the item and check its build")
     s.add_argument("--cart", action="store_true", help="add the missing mods and arcanes to the BUY tab cart")
     s.add_argument("--list", action="store_true", help="list past builds and their thread ids")
+    s.add_argument("--cancel", action="store_true", help="cancel the build running in the background")
+    s.add_argument("--resume", action="store_true",
+                   help="finish the last cancelled or stopped build from where it stopped")
+    s.add_argument("--job", help=argparse.SUPPRESS)  # the TUI's background worker
     s.add_argument("--check", action="store_true",
                    help="check the API key and every request shape, without generating anything")
     s.set_defaults(func=cmd_build)

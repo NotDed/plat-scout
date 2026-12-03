@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import extract
-from prices import (DELAY, REFINE_TRACES, closed_days, expected_price, get, progress,
+from prices import (REFINE_TRACES, expected_price, get, item_days, item_orders, progress,
                     rewrite_ducats, sellable_copies, sold_price, stats, trades_per_day, trend,
                     write_json)
 
@@ -24,21 +24,12 @@ DATA = Path(__file__).resolve().parent / "data"
 SUFFIX = {"intact": "Bronze", "exceptional": "Silver", "flawless": "Gold", "radiant": "Platinum"}
 REFINE_MIN_GAIN = 5  # plat per relic refining must add to be worth the Void Traces
 
-_orders, _days = {}, {}
-
-
 def orders_for(slug):
-    if slug not in _orders:
-        _orders[slug] = get(f"/orders/item/{slug}") or []
-        time.sleep(DELAY)
-    return _orders[slug]
+    return item_orders(slug)  # cached: reuses what the items / relics scan just fetched
 
 
 def days_for(slug):
-    if slug not in _days:
-        _days[slug] = closed_days(slug)
-        time.sleep(DELAY)
-    return _days[slug]
+    return item_days(slug)
 
 
 def price(slug, subtype=None):
@@ -72,7 +63,6 @@ def sets():
         if part["id"] in seen:
             continue
         data = get(f"/item/{part['slug']}/set")
-        time.sleep(DELAY)
         members = (data or {}).get("items", [])
         seen.update(m["id"] for m in members)
         root = next((m for m in members if m.get("setRoot")), None)

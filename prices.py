@@ -21,9 +21,11 @@ import csv
 import json
 import statistics
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -31,11 +33,25 @@ API = "https://api.warframe.market/v2"
 API_V1 = "https://api.warframe.market/v1"  # trade statistics only exist in v1
 HEADERS = {"Language": "en", "Platform": "pc", "Crossplay": "true",
            "User-Agent": "plat-scout/1.0"}
-DELAY = 0.35  # market allows ~3 requests/second
+DELAY = 0.35  # market allows ~3 requests/second: one request per DELAY, across all threads
+WORKERS = 3   # items fetched at once; the rate limit above still holds
+_turn_lock, _next_turn = threading.Lock(), 0.0
+
+
+def wait_turn():
+    """Block until this thread may send the next request (shared rate limit)."""
+    global _next_turn
+    with _turn_lock:
+        now = time.monotonic()
+        wait = _next_turn - now
+        _next_turn = max(now, _next_turn) + DELAY
+    if wait > 0:
+        time.sleep(wait)
 
 
 def get(path, base=API, key="data"):
     for attempt in range(5):
+        wait_turn()
         req = urllib.request.Request(base + path, headers=HEADERS)
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
@@ -79,6 +95,71 @@ def closed_days(slug):
     """Daily closed-trade statistics for the last 90 days."""
     data = get(f"/items/{slug}/statistics", base=API_V1, key="payload")
     return (data or {}).get("statistics_closed", {}).get("90days", [])
+
+
+# ---- price cache: one file per item, reused by every scan within max_age ----
+CACHE = Path(__file__).resolve().parent / "data" / "cache" / "market"
+SETTINGS = Path(__file__).resolve().parent / "data" / "settings.json"
+MAX_AGE_MINUTES = 60  # default for "priceMaxAgeMinutes" in data/settings.json
+ORDER_KEYS = ("type", "platinum", "rank", "subtype", "visible", "quantity")
+DAY_KEYS = ("datetime", "volume", "median", "avg_price", "subtype", "mod_rank")
+max_age = None  # seconds; None = from settings, 0 = always fetch (--fresh)
+
+
+def cache_max_age():
+    if max_age is not None:
+        return max_age
+    try:
+        minutes = json.loads(SETTINGS.read_text()).get("priceMaxAgeMinutes", MAX_AGE_MINUTES)
+    except (OSError, ValueError):
+        minutes = MAX_AGE_MINUTES
+    return minutes * 60
+
+
+def cached(slug, part, fetch):
+    """part ("orders" / "days") of an item's cache file, fetched again when stale."""
+    path = CACHE / f"{slug}.json"
+    try:
+        entry = json.loads(path.read_text())
+    except (OSError, ValueError):
+        entry = {}
+    hit, age = entry.get(part), cache_max_age()
+    if hit and age and time.time() - hit["time"] < age:
+        return hit["data"]
+    data = fetch()
+    CACHE.mkdir(parents=True, exist_ok=True)
+    try:  # re-read: the other part may have been written meanwhile
+        entry = json.loads(path.read_text())
+    except (OSError, ValueError):
+        entry = {}
+    entry[part] = {"time": time.time(), "data": data}
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entry, separators=(",", ":")))  # compact: ~1000 files
+    tmp.replace(path)
+    return data
+
+
+def prune_cache(days=7):
+    """Drop cached prices of items not scanned for a while (sold, no longer owned)."""
+    cutoff = time.time() - days * 86400
+    for f in CACHE.glob("*.json"):
+        if f.stat().st_mtime < cutoff:
+            f.unlink(missing_ok=True)
+
+
+def item_orders(slug):
+    """Every visible order for an item, trimmed to what the rankings use."""
+    def fetch():
+        return [{**{k: x[k] for k in ORDER_KEYS if k in x},
+                 "user": {"status": (x.get("user") or {}).get("status")}}
+                for x in get(f"/orders/item/{slug}") or []]
+    return cached(slug, "orders", fetch)
+
+
+def item_days(slug):
+    """closed_days(), through the cache."""
+    return cached(slug, "days", lambda: [{k: d[k] for k in DAY_KEYS if k in d}
+                                         for d in closed_days(slug)])
 
 
 def trade_days(days, subtype=None, rank=None, since=None):
@@ -478,10 +559,72 @@ def refresh_counts(results, owned):
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     run(Path(args[0]) if args else Path(__file__).resolve().parent / "data" / "mods.json",
-        all_sellers="--all-sellers" in sys.argv, from_prices="--from-prices" in sys.argv)
+        all_sellers="--all-sellers" in sys.argv, from_prices="--from-prices" in sys.argv,
+        fresh="--fresh" in sys.argv)
 
 
-def run(mods_path, all_sellers=False, from_prices=False):
+def price_row(o, item, orders, days, all_sellers):
+    """One owned item priced at rank 0 and max rank (relics: every refinement)."""
+    max_rank = item.get("maxRank", 0)
+    # compare like with like: mods "regular" (not atragraph), relics "intact"...
+    base = o["subtype"] or (item.get("subtypes") or [None])[0]
+    live = [x for x in orders
+            if x.get("visible", True) and x.get("subtype", base) == base
+            and (all_sellers or x["user"].get("status") in ("online", "ingame"))]
+    def plat(kind, rank):
+        return [x["platinum"] for x in live if x["type"] == kind and x.get("rank", 0) == rank]
+    def demand(rank):
+        sells = plat("sell", rank)
+        return buyer_demand([x for x in live if x["type"] == "buy" and x.get("rank", 0) == rank],
+                            min(sells) if sells else None)
+    r0, rmax = (plat("sell", 0), plat("buy", 0)), (plat("sell", max_rank), plat("buy", max_rank))
+    volume = trades_per_day(days, {0, max_rank}, base)
+    refinements = None
+    if o["subtype"] in REFINE_TRACES:  # relic: price every refinement level
+        online = [x for x in orders if x.get("visible", True)
+                  and (all_sellers or x["user"].get("status") in ("online", "ingame"))]
+        refinements = {}
+        for sub in item.get("subtypes", []):
+            if sub not in REFINE_TRACES:
+                continue
+            st = stats([x["platinum"] for x in online if x["type"] == "sell" and x.get("subtype") == sub],
+                       [x["platinum"] for x in online if x["type"] == "buy" and x.get("subtype") == sub])
+            st["buyDemand"] = buyer_demand([x for x in online
+                                            if x["type"] == "buy" and x.get("subtype") == sub],
+                                           st["lowest"])
+            st["soldAvg"] = sold_price(days, sub)
+            st["trend"] = trend(days, sub)
+            if st["lowest"] is None and st["soldAvg"]:
+                # nobody online selling this level: fall back to what it sold for
+                st["lowest"] = st["average"] = round(st["soldAvg"])
+                st["fromHistory"] = True
+            st["tradesPerDay"] = trades_per_day(days, {0}, sub)[0]
+            refinements[sub] = st
+    return {"name": o["name"], "slug": item["slug"], "owned": o["owned"],
+            "ownedRank0": o["ranks"].get(0, 0), "equipped": o["equipped"],
+            "rarity": o["rarity"],
+            "ownedMax": o["ranks"].get(max_rank, 0) if max_rank else 0,
+            "maxRank": max_rank,
+            "isArcane": "arcane_enhancement" in item.get("tags", []),
+            "bulk": bool(item.get("bulkTradable")),
+            "ducats": item.get("ducats", 0),
+            "vaulted": bool(item.get("vaulted")),
+            "rank0": {**stats(*r0), "tradesPerDay": volume[0], "buyDemand": demand(0),
+                      "soldAvg": sold_price(days, base, 0),
+                      "trend": trend(days, base, 0)},
+            "maxRankPrice": {**stats(*rmax), "tradesPerDay": volume[max_rank],
+                             "buyDemand": demand(max_rank),
+                             "soldAvg": sold_price(days, base, max_rank),
+                             "trend": trend(days, base, max_rank)},
+            **({"subtype": o["subtype"], "refinements": refinements}
+               if refinements else {})}
+
+
+WRITE_EVERY = 2  # seconds between live ranking rewrites while scanning
+
+
+def run(mods_path, all_sellers=False, from_prices=False, fresh=False):
+    global max_age
     mods_path = Path(mods_path).expanduser()
     out_dir = mods_path.parent
     # mods.json -> mod-prices.json + sell-candidates*.json (original names)
@@ -500,74 +643,35 @@ def run(mods_path, all_sellers=False, from_prices=False):
         print(f"rewrote the sell-candidates*.json files in {out_dir}")
         return
 
-
-    market = {i["gameRef"]: i for i in get("/items") if i.get("gameRef")}
-    todo = [(ref, o, market[ref]) for (ref, _), o in owned.items() if ref in market]
+    if fresh:
+        max_age = 0
+    prune_cache()
+    import extract
+    market = extract.load_market()
+    todo = sorted(((o, market[ref]) for (ref, _), o in owned.items() if ref in market),
+                  key=lambda t: t[0]["name"])
     print(f"{len(owned)} owned, {len(todo)} tradable on warframe.market")
     print(f"live ranking: {out_dir / (prefix + 'sell-candidates.json')}")
 
-    results = []
+    def fetch(item):
+        return item_orders(item["slug"]), item_days(item["slug"])
+
+    by_slug = {}  # relics: one row per refinement, one fetch per item
+    for o, item in todo:
+        by_slug.setdefault(item["slug"], []).append((o, item))
+    results, written, n = [], 0.0, 0
     started = time.monotonic()
-    for n, (ref, o, item) in enumerate(sorted(todo, key=lambda t: t[1]["name"]), 1):
-        progress(n, len(todo), o["name"], started)
-        orders = get(f"/orders/item/{item['slug']}") or []
-        time.sleep(DELAY)
-        max_rank = item.get("maxRank", 0)
-        # compare like with like: mods "regular" (not atragraph), relics "intact"...
-        base = o["subtype"] or (item.get("subtypes") or [None])[0]
-        live = [x for x in orders
-                if x.get("visible", True) and x.get("subtype", base) == base
-                and (all_sellers or x["user"].get("status") in ("online", "ingame"))]
-        def plat(kind, rank):
-            return [x["platinum"] for x in live if x["type"] == kind and x.get("rank", 0) == rank]
-        def demand(rank):
-            sells = plat("sell", rank)
-            return buyer_demand([x for x in live if x["type"] == "buy" and x.get("rank", 0) == rank],
-                                min(sells) if sells else None)
-        r0, rmax = (plat("sell", 0), plat("buy", 0)), (plat("sell", max_rank), plat("buy", max_rank))
-        days = closed_days(item["slug"])
-        volume = trades_per_day(days, {0, max_rank}, base)
-        time.sleep(DELAY)
-        refinements = None
-        if o["subtype"] in REFINE_TRACES:  # relic: price every refinement level
-            online = [x for x in orders if x.get("visible", True)
-                      and (all_sellers or x["user"].get("status") in ("online", "ingame"))]
-            refinements = {}
-            for sub in item.get("subtypes", []):
-                if sub not in REFINE_TRACES:
-                    continue
-                st = stats([x["platinum"] for x in online if x["type"] == "sell" and x.get("subtype") == sub],
-                           [x["platinum"] for x in online if x["type"] == "buy" and x.get("subtype") == sub])
-                st["buyDemand"] = buyer_demand([x for x in online
-                                                if x["type"] == "buy" and x.get("subtype") == sub],
-                                               st["lowest"])
-                st["soldAvg"] = sold_price(days, sub)
-                st["trend"] = trend(days, sub)
-                if st["lowest"] is None and st["soldAvg"]:
-                    # nobody online selling this level: fall back to what it sold for
-                    st["lowest"] = st["average"] = round(st["soldAvg"])
-                    st["fromHistory"] = True
-                st["tradesPerDay"] = trades_per_day(days, {0}, sub)[0]
-                refinements[sub] = st
-        results.append({"name": o["name"], "slug": item["slug"], "owned": o["owned"],
-                        "ownedRank0": o["ranks"].get(0, 0), "equipped": o["equipped"],
-                        "rarity": o["rarity"],
-                        "ownedMax": o["ranks"].get(max_rank, 0) if max_rank else 0,
-                        "maxRank": max_rank,
-                        "isArcane": "arcane_enhancement" in item.get("tags", []),
-                        "bulk": bool(item.get("bulkTradable")),
-                        "ducats": item.get("ducats", 0),
-                        "vaulted": bool(item.get("vaulted")),
-                        "rank0": {**stats(*r0), "tradesPerDay": volume[0], "buyDemand": demand(0),
-                                  "soldAvg": sold_price(days, base, 0),
-                                  "trend": trend(days, base, 0)},
-                        "maxRankPrice": {**stats(*rmax), "tradesPerDay": volume[max_rank],
-                                         "buyDemand": demand(max_rank),
-                                         "soldAvg": sold_price(days, base, max_rank),
-                                         "trend": trend(days, base, max_rank)},
-                        **({"subtype": o["subtype"], "refinements": refinements}
-                           if refinements else {})})
-        write_candidates(out_dir, results, f"{n}/{len(todo)} checked", prefix)
+    with ThreadPoolExecutor(WORKERS) as pool:
+        jobs = {pool.submit(fetch, rows[0][1]): rows for rows in by_slug.values()}
+        for job in as_completed(jobs):
+            orders, days = job.result()
+            for o, item in jobs[job]:
+                n += 1
+                progress(n, len(todo), o["name"], started)
+                results.append(price_row(o, item, orders, days, all_sellers))
+            if n == len(todo) or time.monotonic() - written >= WRITE_EVERY:
+                write_candidates(out_dir, results, f"{n}/{len(todo)} checked", prefix)
+                written = time.monotonic()
     print()
 
     record_worth(out_dir, mods_path.stem, results)

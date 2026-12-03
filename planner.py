@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 import prices
-from prices import (DELAY, candidates_all, expected_price, get, owned_copies, progress,
+from prices import (candidates_all, expected_price, get, owned_copies, progress,
                     refresh_counts, sellable_copies, write_json)
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -42,7 +42,6 @@ def trading_tax(slugs):
         progress(n, len(missing), f"trade tax: {slug.replace('_', ' ')}", started)
         item = get(f"/item/{slug}") or {}
         cache[slug] = item.get("tradingTax", 0)
-        time.sleep(DELAY)
     if missing:
         print()
         TAX_CACHE.parent.mkdir(parents=True, exist_ok=True)

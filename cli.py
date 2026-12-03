@@ -44,6 +44,8 @@ def cmd_extract(a):
 
 
 def cmd_prices(a):
+    if a.fresh:
+        prices.max_age = 0  # also for sets / relics in `run`
     for k in kinds(a.kind):
         path = DATA / KINDS[k][0]
         need(path, "extract")
@@ -154,11 +156,13 @@ def main():
     s = sub.add_parser("extract", help="split the inventory into mods.json, arcanes.json and items.json")
     s.set_defaults(func=cmd_extract)
 
-    for name, func, text in (("prices", cmd_prices, "scan warframe.market (~15 min mods, ~3 min arcanes)"),
+    for name, func, text in (("prices", cmd_prices, "scan warframe.market (~5 min mods, ~1 min arcanes; seconds if scanned in the last hour)"),
                              ("run", cmd_run, "fetch + extract + prices + sets + relics + plan in one go")):
         s = sub.add_parser(name, help=text)
         s.add_argument("kind", nargs="?", default="all", choices=[*KINDS, "all"])
         s.add_argument("--all-sellers", action="store_true", help="count offline sellers too")
+        s.add_argument("--fresh", action="store_true",
+                       help="fetch every price again (default: reuse prices fetched in the last hour)")
         s.set_defaults(func=func, auth=None)
 
     s = sub.add_parser("sets", help="prime sets you own parts of: complete them or not?")

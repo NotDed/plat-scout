@@ -23,7 +23,7 @@ plat-scout tui                 # interactive browser: u = update inventory, s = 
 plat-scout sets                # prime sets you own parts of: complete them or not?
 plat-scout relics              # crack value of each relic vs selling it (after prices relics)
 plat-scout plan                # today's best trades within your MR trade limit and credit tax
-plat-scout run                 # fetch + extract + prices + sets + relics + plan, everything (~30 min)
+plat-scout run                 # fetch + extract + prices + sets + relics + plan, everything (~10 min)
 plat-scout top                 # best 15 mods to sell, by plat from your copies
 plat-scout top --quick         # only ones you can sell right now (no ranking up)
 plat-scout top arcanes --by market -n 30
@@ -35,7 +35,7 @@ Step by step:
 |---|---|
 | `plat-scout fetch` | download your inventory (game running and logged in) |
 | `plat-scout extract` | split it into `mods.json`, `arcanes.json`, `relics.json` and `items.json` |
-| `plat-scout prices [mods\|arcanes\|items\|relics]` | scan warframe.market (~2.3 s per item) |
+| `plat-scout prices [mods\|arcanes\|items\|relics]` | scan warframe.market (~0.7 s per item; `--fresh` ignores the price cache) |
 | `plat-scout rank` | rebuild rankings from saved prices, no API calls |
 | `plat-scout tui` | browse everything: `1`-`6` or `←`/`→` tabs (mods, arcanes, items, sets, relics, buy), `w` my listings (undercut check), `m` mute alerts, `,` alert sounds, `v` ranking (relics also have "sell or crack"), multi-column sort (click headers to add a level, again to flip, a third time to remove; or `n` add level, `c` change its column, `C` flip, `Backspace` remove, `r` reset), `f` sell-now only, `/` search, `o` open on warframe.market, `space`/`l` select & list, `L` list best N, `u` update inventory, `s`/`S` scan tab / all, `x` stop |
 | `plat-scout plan` | day-by-day trade plan (see below), no new price scan |
@@ -48,6 +48,14 @@ in Python). If you get "permission denied", run it with `sudo` once.
 A scan first deletes the previous results for what it scans (`S` and
 `plat-scout run`: every tab; `s`: that tab), so tables start empty and fill in
 live. Inventory, item lists, caches, the worth history and your token are kept.
+
+Scans fetch 3 items at a time within warframe.market's limit of 3 requests per
+second, and every price is cached per item in `data/cache/market/`. Anything
+fetched in the last hour is reused, so rescanning a tab, or the sets and relics
+steps right after the items and relics scans, takes seconds instead of
+minutes. Change the hour with `"priceMaxAgeMinutes"` in `data/settings.json`
+(0 = always fetch), or pass `--fresh` to `prices` / `run`. Items not scanned
+for a week are dropped from the cache.
 
 ## Listing on warframe.market
 

@@ -84,7 +84,7 @@ def closed_days(slug):
 def trade_days(days, subtype=None, rank=None, since=None):
     """Daily closed-trade rows for one subtype / rank, optionally from a date on."""
     return [d for d in days if d.get("volume")
-            and (subtype is None or d.get("subtype") == subtype)
+            and (subtype is None or d.get("subtype", subtype) == subtype)
             and (rank is None or d.get("mod_rank", 0) == rank)
             and (since is None or datetime.fromisoformat(d["datetime"]) >= since)]
 
@@ -375,6 +375,31 @@ def write_candidates(out_dir, results, progress_text, prefix=""):
         "candidates": ducat_candidates(results, load_sets(out_dir))})
 
 
+def rewrite_ducats(out_dir):
+    """Redo every ducat list from saved prices once set-candidates.json exists
+    (a full scan clears it before the prices step reads it). No API calls."""
+    part_of = load_sets(out_dir)
+    for source, prefix in (("mods", ""), ("arcanes", "arcane-"), ("items", "item-"),
+                           ("relics", "relic-")):
+        prices_path = out_dir / ("mod-prices.json" if not prefix else f"{prefix}prices.json")
+        try:
+            results = json.load(open(prices_path))
+            refresh_counts(results, owned_copies(out_dir / f"{source}.json"))
+        except (OSError, ValueError):
+            continue
+        name = out_dir / f"{prefix}ducat-candidates.json"
+        old = {}
+        try:
+            old = json.load(open(name))
+        except (OSError, ValueError):
+            pass
+        write_json(name, {**old, "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+                          "progress": old.get("progress", f"{len(results)}/{len(results)} checked"),
+                          "score": f"total ducats (parts worth >= {DUCAT_RATIO} ducats per plat,"
+                                   " safe to give up)",
+                          "candidates": ducat_candidates(results, part_of)})
+
+
 def sell_now_worth(results):
     """Plat your spare copies would bring this week, selling as they are
     (no ranking up or refining): expected price x copies the market takes."""
@@ -501,7 +526,7 @@ def run(mods_path, all_sellers=False, from_prices=False):
                                 min(sells) if sells else None)
         r0, rmax = (plat("sell", 0), plat("buy", 0)), (plat("sell", max_rank), plat("buy", max_rank))
         days = closed_days(item["slug"])
-        volume = trades_per_day(days, {0, max_rank}, o["subtype"])
+        volume = trades_per_day(days, {0, max_rank}, base)
         time.sleep(DELAY)
         refinements = None
         if o["subtype"] in REFINE_TRACES:  # relic: price every refinement level
@@ -534,12 +559,12 @@ def run(mods_path, all_sellers=False, from_prices=False):
                         "ducats": item.get("ducats", 0),
                         "vaulted": bool(item.get("vaulted")),
                         "rank0": {**stats(*r0), "tradesPerDay": volume[0], "buyDemand": demand(0),
-                                  "soldAvg": sold_price(days, o["subtype"], 0),
-                                  "trend": trend(days, o["subtype"], 0)},
+                                  "soldAvg": sold_price(days, base, 0),
+                                  "trend": trend(days, base, 0)},
                         "maxRankPrice": {**stats(*rmax), "tradesPerDay": volume[max_rank],
                                          "buyDemand": demand(max_rank),
-                                         "soldAvg": sold_price(days, o["subtype"], max_rank),
-                                         "trend": trend(days, o["subtype"], max_rank)},
+                                         "soldAvg": sold_price(days, base, max_rank),
+                                         "trend": trend(days, base, max_rank)},
                         **({"subtype": o["subtype"], "refinements": refinements}
                            if refinements else {})})
         write_candidates(out_dir, results, f"{n}/{len(todo)} checked", prefix)

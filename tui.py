@@ -727,9 +727,15 @@ class CloseSoldScreen(ModalScreen):
             lines.append(f"[#ff6b6b]{error}[/]")
         for p in self.plans:
             o = p["order"]
-            lines.append(f"close [b]{p['qty']}[/] of your listing [b]{p['item']}[/]"
-                         f" ({o.get('quantity')} listed at {o['platinum']}p)" if o
-                         else f"[#5b6680]{p['item']}: not listed on warframe.market[/]")
+            if o:
+                lines.append(f"close [b]{p['qty']}[/] of your listing [b]{p['item']}[/]"
+                             f" ({o.get('quantity')} listed at {o['platinum']}p)")
+            elif p.get("ambiguous"):
+                ranks = ", ".join(str(x.get("rank", 0)) for x in p["ambiguous"])
+                lines.append(f"[#e3c75b]{p['item']}: listed at ranks {ranks}, close the sold one"
+                             f" from w (my listings)[/]")
+            else:
+                lines.append(f"[#5b6680]{p['item']}: not listed on warframe.market[/]")
         closable = [p for p in self.plans if p["order"]]
         lines += ["", "[b #3ddc84]y[/] close them on warframe.market · [b]n[/] keep listed"
                   if closable else "[b]esc[/] close"]
@@ -1042,6 +1048,19 @@ class BuildScreen(ModalScreen):
     def status(self, text):
         self.query_one("#build-status", Static).update(markup(text))
 
+    def ui(self, fn, *args):
+        """From the agent thread: update the screen unless it was closed (esc)."""
+        def apply():
+            if self.is_attached:
+                fn(*args)
+        try:
+            self.app.call_from_thread(apply)
+        except RuntimeError:
+            pass  # app already shutting down
+
+    def show_report(self, text):
+        self.query_one("#build-md").update(text)
+
     def action_new(self):
         if not self.busy:
             self.thread = None
@@ -1051,24 +1070,24 @@ class BuildScreen(ModalScreen):
     def on_input_submitted(self, event):
         query = event.value.strip()
         if query and not self.busy:
+            self.busy = True  # before the worker starts: a second enter can't start another
             event.input.value = ""
             self.ask(query)
 
     @work(exclusive=True, thread=True)
     def ask(self, query):
-        self.busy = True
-        progress = lambda text: self.app.call_from_thread(self.status, f"[#3ddc84]⋯[/] [#8a93a6]{text[:110]}[/]")
+        progress = lambda text: self.ui(self.status, f"[#3ddc84]⋯[/] [#8a93a6]{text[:110]}[/]")
         progress("starting")
         try:
             from buildagent import agent
             state, self.thread, usd = agent.ask(query, thread=self.thread, on_progress=progress)
-            self.app.call_from_thread(self.query_one("#build-md").update, state["report"])
-            self.app.call_from_thread(self.status, f"[#3ddc84]done[/] [#8a93a6]~${usd:.2f} · saved in"
-                                                   f" data/builds/ · type to follow up[/]")
+            self.ui(self.show_report, state["report"])
+            self.ui(self.status, f"[#3ddc84]done[/] [#8a93a6]~${usd:.2f} · saved in"
+                                 f" data/builds/ · type to follow up[/]")
         except ImportError:
-            self.app.call_from_thread(self.status, "[#ff6b6b]needs the agent extra: uv sync --extra agent[/]")
+            self.ui(self.status, "[#ff6b6b]needs the agent extra: uv sync --extra agent[/]")
         except Exception as e:  # missing API key, network, model declined…
-            self.app.call_from_thread(self.status, f"[#ff6b6b]{type(e).__name__}: {str(e)[:150]}[/]")
+            self.ui(self.status, f"[#ff6b6b]{type(e).__name__}: {str(e)[:150]}[/]")
         finally:
             self.busy = False
 
@@ -1339,16 +1358,18 @@ class PlatScout(App):
             if got:  # bought something: tick it off the cart
                 bought = []
                 for item, qty in got:
-                    for x in cart:
-                        if x["qty"] > 0 and x["name"].lower() == item.lower():
-                            take = min(qty, x["qty"])
-                            x["qty"] -= take
-                            for k in ("whisperedTo", "whisperedAt", "answered"):
-                                x.pop(k, None)
-                            x["sellerIndex"] = 0
-                            bought.append(f"{item} ×{take}")
-                            changed = True
-                            break
+                    # same name at several ranks: the one whispered to this seller first
+                    same = [x for x in cart if x["qty"] > 0 and x["name"].lower() == item.lower()]
+                    same.sort(key=lambda x: x.get("whisperedTo") != name)
+                    if same:
+                        x = same[0]
+                        take = min(qty, x["qty"])
+                        x["qty"] -= take
+                        for k in ("whisperedTo", "whisperedAt", "answered"):
+                            x.pop(k, None)
+                        x["sellerIndex"] = 0
+                        bought.append(f"{item} ×{take}")
+                        changed = True
                 cart = [x for x in cart if x["qty"] > 0]
                 buying.record("purchases", {"time": e["time"], "from": name, "paid": paid, "items": got})
                 self.game_alert("done", f"bought {', '.join(bought) or ', '.join(i for i, _ in got)}"

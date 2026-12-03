@@ -155,7 +155,7 @@ def main():
     s.set_defaults(func=cmd_extract)
 
     for name, func, text in (("prices", cmd_prices, "scan warframe.market (~15 min mods, ~3 min arcanes)"),
-                             ("run", cmd_run, "fetch + extract + prices in one go")):
+                             ("run", cmd_run, "fetch + extract + prices + sets + relics + plan in one go")):
         s = sub.add_parser(name, help=text)
         s.add_argument("kind", nargs="?", default="all", choices=[*KINDS, "all"])
         s.add_argument("--all-sellers", action="store_true", help="count offline sellers too")

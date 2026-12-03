@@ -40,11 +40,23 @@ def market_ref(item_type, market):
     return None, None
 
 
+DB_MAX_AGE = 7 * 86400  # new mods and relics appear with game updates
+
+
 def load_db(name):
+    """WFCD database file, refreshed weekly. A failed refresh keeps the old copy."""
     path = CACHE / f"{name}.json"
-    if not path.exists():
+    if not path.exists() or time.time() - path.stat().st_mtime > DB_MAX_AGE:
         CACHE.mkdir(parents=True, exist_ok=True)
-        urllib.request.urlretrieve(DB_URL.format(name), path)
+        tmp = path.with_suffix(".tmp")
+        try:
+            urllib.request.urlretrieve(DB_URL.format(name), tmp)
+            json.load(open(tmp))  # only replace the cache with a complete file
+            tmp.replace(path)
+        except (OSError, ValueError):
+            tmp.unlink(missing_ok=True)
+            if not path.exists():
+                raise
     return {m["uniqueName"]: m for m in json.load(open(path))}
 
 

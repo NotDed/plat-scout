@@ -4,12 +4,10 @@ re-downloaded once a week (patches add items and change mod stats).
 """
 
 import re
-import time
 from functools import lru_cache
 
 import extract
 
-MAX_AGE = 7 * 86400
 ITEM_DBS = ("Warframes", "Primary", "Secondary", "Melee")
 # Prefixes that make a mod a stronger copy of another one; two copies of the
 # same family can't share a build (Serration + Amalgam Serration, Continuity +
@@ -23,10 +21,7 @@ STAT_KEYS = {"Ability Strength": "strength", "Ability Duration": "duration",
 
 
 def load(name):
-    path = extract.CACHE / f"{name}.json"
-    if path.exists() and time.time() - path.stat().st_mtime > MAX_AGE:
-        path.unlink()
-    return extract.load_db(name)
+    return extract.load_db(name)  # refreshed weekly, keeps the old copy if offline
 
 
 @lru_cache(maxsize=None)

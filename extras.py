@@ -17,12 +17,12 @@ from pathlib import Path
 
 import extract
 from prices import (DELAY, REFINE_TRACES, closed_days, expected_price, get, progress,
-                    sellable_copies, sold_price, stats, trades_per_day, trend, write_json)
+                    rewrite_ducats, sellable_copies, sold_price, stats, trades_per_day, trend,
+                    write_json)
 
 DATA = Path(__file__).resolve().parent / "data"
 SUFFIX = {"intact": "Bronze", "exceptional": "Silver", "flawless": "Gold", "radiant": "Platinum"}
 REFINE_MIN_GAIN = 5  # plat per relic refining must add to be worth the Void Traces
-RELICS_URL = "https://raw.githubusercontent.com/WFCD/warframe-items/master/data/json/Relics.json"
 
 _orders, _days = {}, {}
 
@@ -95,18 +95,23 @@ def sets():
             qty, have = m.get("quantityInSet", 1), owned.get(m["gameRef"], 0)
             pp = price(m["slug"])
             missing = max(qty - have, 0)
+            # what your copy would really sell for (same rule as the set price);
+            # a missing part costs the cheapest ask, that's what you'd pay now
+            part_days = days_for(m["slug"]) if have else []
+            worth = expected_price({**pp, "soldAvg": sold_price(part_days),
+                                    "tradesPerDay": trades_per_day(part_days, {0})[0]})
             part_rows.append({"name": m["i18n"]["en"]["name"], "need": qty, "have": have,
-                              "lowest": pp["lowest"], "bestBuy": pp["bestBuy"]})
+                              "lowest": pp["lowest"], "expected": worth, "bestBuy": pp["bestBuy"]})
             need_n += qty
             have_n += min(have, qty)
             if missing:
                 missing_cost = None if missing_cost is None or pp["lowest"] is None \
                     else missing_cost + missing * pp["lowest"]
-            owned_value += min(have, qty) * (pp["lowest"] or 0)
+            owned_value += min(have, qty) * (worth or 0)
         complete = have_n == need_n
         gain = None
         if sp["lowest"] is not None and missing_cost is not None:
-            gain = sp["lowest"] - missing_cost - owned_value
+            gain = round(sp["lowest"] - missing_cost - owned_value)
         missing_names = [p["name"].replace(name.replace(" Set", "") + " ", "")
                          for p in part_rows if p["have"] < p["need"]]
         action = ("complete! sell as a set" if complete
@@ -117,7 +122,7 @@ def sets():
                      "lowestPrice": sp["lowest"], "averagePrice": sp["average"],
                      "bestBuy": sp["bestBuy"], "tradesPerDay": volume,
                      "onlineSellers": sp["sellers"], "yourCopies": f"{have_n}/{need_n}",
-                     "missingCost": missing_cost, "ownedPartsValue": owned_value,
+                     "missingCost": missing_cost, "ownedPartsValue": round(owned_value),
                      "ducats": root.get("ducats", 0), "parts": part_rows,
                      "trend": set_trend, "vaulted": bool(root.get("vaulted")),
                      "url": f"https://warframe.market/items/{root['slug']}"})
@@ -127,16 +132,12 @@ def sets():
              rows, n, len(defs))
     print()
     print(f"saved {DATA / 'set-candidates.json'}")
+    rewrite_ducats(DATA)  # parts of sets worth finishing are "keep", not "trade to Baro"
 
 
 # ---- relic crack value -----------------------------------------------------
 def relic_drops():
-    path = extract.CACHE / "Relics.json"
-    if not path.exists() or time.time() - path.stat().st_mtime > 7 * 86400:
-        extract.CACHE.mkdir(parents=True, exist_ok=True)
-        import urllib.request
-        urllib.request.urlretrieve(RELICS_URL, path)
-    return {r["uniqueName"]: r.get("rewards", []) for r in json.load(open(path))}
+    return {ref: r.get("rewards", []) for ref, r in extract.load_db("Relics").items()}
 
 
 def relics():

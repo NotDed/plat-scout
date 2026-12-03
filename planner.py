@@ -63,13 +63,21 @@ def sell_options():
             if c["action"].startswith(SELL_NOW) and not c["action"].startswith(WORK_FIRST):
                 opts.append(c)
     try:
-        for s in json.load(open(DATA / "set-candidates.json"))["candidates"]:
-            if s.get("complete") and s.get("lowestPrice"):
-                opts.append({**s, "expectedPrice": s["lowestPrice"], "bulk": False,
-                             "yourCopies": 1})
-    except OSError:
-        pass
-    return opts
+        sets = json.load(open(DATA / "set-candidates.json"))["candidates"]
+    except (OSError, ValueError, KeyError):
+        sets = []
+    for s in sets:
+        # a complete set is sold either whole or as parts, never both: whole
+        # only when it's worth more than the parts (score = set - parts)
+        if not (s.get("complete") and s.get("lowestPrice")) or (s.get("score") or 0) <= 0:
+            continue
+        opts.append({**s, "expectedPrice": s["lowestPrice"], "bulk": False, "yourCopies": 1})
+        for part in s.get("parts", []):
+            for c in opts:
+                if c["name"] == part["name"] and isinstance(c["yourCopies"], int):
+                    c["yourCopies"] = max(c["yourCopies"] - part["need"], 0)
+                    break
+    return [c for c in opts if c["yourCopies"] != 0]
 
 
 def main():
@@ -98,7 +106,7 @@ def main():
 
     # fill days: what's left today first, then MR trades per day; stop when credits run out
     plan, day, used, spent, skipped = {}, 1, 0, 0, {}
-    cap = left_today or mr
+    cap = left_today  # 0 left today: the plan starts tomorrow
     for plat, qty, cost, c in units:
         key = (c["name"], c["action"])
         if plat <= 0 or cost / plat > MAX_CREDITS_PER_PLAT:

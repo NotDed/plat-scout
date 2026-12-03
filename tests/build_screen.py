@@ -5,6 +5,7 @@ answer shows as Markdown and a follow-up reuses the thread.
 """
 import asyncio
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -12,10 +13,13 @@ import tui  # noqa: E402
 from buildagent import agent  # noqa: E402
 
 asked = []
+release = threading.Event()
 
 
 def fake_ask(query, thread=None, effort="high", no_research=False, on_progress=None):
     asked.append((query, thread))
+    if query == "slow":  # still running when the screen is closed
+        release.wait(5)
     on_progress("researching: meta")
     return {"report": f"# Saryn Prime\n\nbuild for {query}"}, "t1", 0.42
 
@@ -49,6 +53,21 @@ async def main():
         assert screen.thread is None
         await pilot.press("escape")
         assert await until(pilot, lambda: not isinstance(app.screen, tui.BuildScreen))
+
+        # esc while the agent runs: the finished answer must not crash the app
+        await pilot.press("7")
+        assert await until(pilot, lambda: isinstance(app.screen, tui.BuildScreen))
+        screen = app.screen
+        screen.query_one("#build-ask").value = "slow"
+        await pilot.press("enter")
+        assert await until(pilot, lambda: asked[-1][0] == "slow")
+        assert screen.busy
+        await pilot.press("escape")
+        assert await until(pilot, lambda: not isinstance(app.screen, tui.BuildScreen))
+        release.set()
+        assert await until(pilot, lambda: not screen.busy)
+        await pilot.pause(0.2)
+        assert app.is_running
     print("build screen: ok")
 
 

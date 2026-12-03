@@ -234,9 +234,10 @@ def sold_plan(given):
         same = [o for o in orders
                 if by_id.get(o["itemId"], {}).get("i18n", {}).get("en", {}).get("name", "").lower()
                 == item.lower()]
-        order = same[0] if same else None
+        # listed at several ranks: the trade window doesn't say which one sold
+        order = same[0] if len(same) == 1 else None
         plans.append({"item": item, "qty": min(qty, order.get("quantity", qty)) if order else qty,
-                      "order": order})
+                      "order": order, "ambiguous": same if len(same) > 1 else []})
     return plans
 
 

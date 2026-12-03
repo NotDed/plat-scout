@@ -341,8 +341,10 @@ def synthesize(state, config):
     owned = loadout.find_owned(t["item"])
     owned_mods = loadout.owned_mods()
 
+    current = ctx.get("currentBuild")
+
     def validate_build(build):
-        r = rules.validate({**build, "item": t["item"]}, owned, owned_mods)
+        r = rules.validate({**build, "item": t["item"]}, owned, owned_mods, current)
         return {k: r[k] for k in ("ok", "capacity", "used", "violations", "gaps", "placement", "stats") if k in r}
 
     def mod_info(names):
@@ -408,7 +410,8 @@ def validate(state, config):
     owned_mods = loadout.owned_mods()
     checks, problems = [], []
     for b in state["builds"]["builds"]:
-        r = rules.validate({**b, "item": state["target"]["item"]}, owned, owned_mods)
+        r = rules.validate({**b, "item": state["target"]["item"]}, owned, owned_mods,
+                           (state.get("context") or {}).get("currentBuild"))
         checks.append(r)
         if r["violations"]:
             problems.append(f"{b['title']}: " + "; ".join(r["violations"]))

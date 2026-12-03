@@ -55,25 +55,31 @@ def bonus(mod, rank, slot_pol):
     return math.floor(b * 0.75 + 0.5)
 
 
-def place(normal, pols):
+def place(normal, pols, current=None):
     """Cheapest placement of the normal-slot mods into the 8 slots (you can
     move mods between them freely, so only the polarity multiset matters).
-    normal: [(mod, rank)]. Returns (total drain, [slot polarity per mod])."""
+    Ties go to the slot a mod already sits in (current: name -> slot index), so
+    copying the build in game moves as few mods as possible.
+    normal: [(mod, rank)]. Returns (total drain, [slot polarity per mod], [slot index per mod])."""
     slots = [pols.get(i) for i in range(8)]
-    n = len(normal)
-    best = {0: (0, [])}  # bitmask of used slots -> (cost, polarities chosen)
+    current = current or {}
+    best = {0: (0, 0, [])}  # bitmask of used slots -> (cost, moves, slot indices chosen)
     for mod, rank in normal:
         nxt = {}
-        for mask, (cost, chosen) in best.items():
+        for mask, (cost, moves, chosen) in best.items():
             for i, pol in enumerate(slots):
                 if mask & (1 << i):
                     continue
                 c = cost + drain(mod, rank, pol)
+                mv = moves + (current.get(mod["name"]) != i)
                 m = mask | (1 << i)
-                if m not in nxt or c < nxt[m][0]:
-                    nxt[m] = (c, chosen + [pol])
+                if m not in nxt or (c, mv) < nxt[m][:2]:
+                    nxt[m] = (c, mv, chosen + [i])
         best = nxt
-    return min(best.values(), key=lambda v: v[0]) if n else (0, [])
+    if not normal:
+        return 0, [], []
+    cost, _, idx = min(best.values(), key=lambda v: v[:2])
+    return cost, [slots[i] for i in idx], idx
 
 
 def frame_stats(mod_ranks, shard_names=()):
@@ -89,8 +95,11 @@ def frame_stats(mod_ranks, shard_names=()):
     return {k: round(v, 1) for k, v in s.items()}
 
 
-def validate(build, owned_item=None, owned_mods=None):
+def validate(build, owned_item=None, owned_mods=None, current=None):
+    """current: the build you have equipped now ({"mods": [...]}), to keep mods
+    in the slots they already sit in."""
     owned_mods = owned_mods or {}
+    at = {m["name"]: m["slot"] for m in (current or {}).get("mods") or [] if isinstance(m.get("slot"), int)}
     violations, gaps = [], []
     item = gamedata.find_item(build.get("item", ""))
     if not item:
@@ -107,7 +116,7 @@ def validate(build, owned_item=None, owned_mods=None):
             gaps.append({"kind": "rank", "name": item["name"],
                          "note": f"rank {rank}/{top}, capacity grows as it levels"})
 
-    forma = 0
+    forma, formaed = 0, {}
     for slot, pol in (build.get("forma") or {}).items():
         try:
             i = slot_index(slot)
@@ -119,6 +128,7 @@ def validate(build, owned_item=None, owned_mods=None):
             continue
         if pols.get(i) != pol:
             pols[i] = pol
+            formaed[str(i)] = pol
             forma += 1
     if forma:
         gaps.append({"kind": "forma", "name": "Forma", "count": forma,
@@ -128,7 +138,7 @@ def validate(build, owned_item=None, owned_mods=None):
         gaps.append({"kind": "reactor", "name": "Orokin Reactor" if is_frame else "Orokin Catalyst"})
     capacity = rank * (2 if reactor else 1)
 
-    used, seen_slots, families, frame_mods, normal = 0, set(), {}, [], []
+    used, seen_slots, families, frame_mods, normal, layout = 0, set(), {}, [], [], {}
     for entry in build.get("mods") or []:
         name, want = entry.get("name", ""), int(entry.get("rank", 0))
         mod = gamedata.find_mod(name)
@@ -163,6 +173,8 @@ def validate(build, owned_item=None, owned_mods=None):
             if not (is_frame or is_melee):
                 violations.append(f"{item['name']} has no aura/stance slot")
             used -= bonus(mod, want, pols.get(i))
+            layout["aura"] = {"name": name, "rank": want, "pol": pols.get(i),
+                              "drain": -bonus(mod, want, pols.get(i)), "modPol": mod.get("polarity")}
         else:
             if is_aura or is_stance:
                 violations.append(f"{name} must go in the {'aura' if is_aura else 'stance'} slot")
@@ -174,6 +186,8 @@ def validate(build, owned_item=None, owned_mods=None):
                     gaps.append({"kind": "exilus", "name": "Exilus Warframe Adapter" if is_frame
                                  else "Exilus Weapon Adapter"})
                 used += drain(mod, want, pols.get(i))
+                layout["exilus"] = {"name": name, "rank": want, "pol": pols.get(i),
+                                    "drain": drain(mod, want, pols.get(i)), "modPol": mod.get("polarity")}
             else:
                 normal.append((mod, want))
         frame_mods.append((mod, want))
@@ -199,14 +213,19 @@ def validate(build, owned_item=None, owned_mods=None):
 
     if len(normal) > 8:
         violations.append(f"{len(normal)} mods in the 8 normal slots")
-    normal_drain, placed = place(normal[:8], pols)
+    normal_drain, placed, where = place(normal[:8], pols, at)
     used += normal_drain
+    for (mod, want), pol, i in zip(normal, placed, where):
+        layout[str(i)] = {"name": mod["name"], "rank": want, "pol": pol,
+                          "drain": drain(mod, want, pol), "modPol": mod.get("polarity")}
     if used > capacity:
         violations.append(f"capacity {used}/{capacity}: over by {used - capacity}"
                           " (forma a slot, use a lower rank, or swap a mod)")
     out = {"ok": not violations, "item": item["name"], "capacity": capacity, "used": used,
            "placement": {m["name"]: pol or "none" for (m, _), pol in zip(normal, placed)},
-           "violations": violations, "gaps": gaps}
+           "violations": violations, "gaps": gaps, "layout": layout, "forma": formaed,
+           "slots": {str(k): v for k, v in pols.items()},
+           "kind": item["db"], "arcanes": [a for a in arcanes]}
     if is_frame:
         out["stats"] = frame_stats(frame_mods, shards)
     return out

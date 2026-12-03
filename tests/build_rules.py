@@ -14,8 +14,8 @@ SARYN = {"name": "Saryn Prime", "rank": 30, "reactor": True, "exilus": True, "ar
          "forma": 0, "shards": [], "polarities": {0: "madurai", 1: "madurai", "aura": "madurai"}}
 
 
-def check(build, owned=SARYN, mods=None):
-    return rules.validate({"item": "Saryn Prime", **build}, owned, mods or {})
+def check(build, owned=SARYN, mods=None, current=None):
+    return rules.validate({"item": "Saryn Prime", **build}, owned, mods or {}, current)
 
 
 # polarity math
@@ -80,5 +80,26 @@ assert {"kind": "exilus", "name": "Exilus Weapon Adapter"} in r["gaps"], r["gaps
 r = rules.validate({"item": "Kuva Bramma", "mods": [], "forma": {"aura": "madurai"}})
 assert any("aura" in v for v in r["violations"]), r
 assert r["capacity"] == 40, r["capacity"]
+
+# slot diagram: every mod gets its own slot, polarized slots go to the costliest matching mods
+lay = ok["layout"]
+normal = {k: v for k, v in lay.items() if k.isdigit()}
+assert len(normal) == 3 and len(set(normal)) == 3, lay
+assert {lay[k]["name"] for k in ("0", "1")} == {"Transient Fortitude", "Primed Continuity"}, lay
+assert lay["aura"]["name"] == "Growing Power" and lay["aura"]["drain"] < 0, lay["aura"]
+assert ok["slots"]["0"] == "madurai"
+
+# with the build you have now, a mod that already sits in a fitting slot stays there
+# (both madurai slots cost the same, so the one each mod is in now wins; cost still comes first)
+current = {"mods": [{"slot": 1, "name": "Intensify", "rank": 5}, {"slot": 0, "name": "Primed Continuity", "rank": 10}]}
+build = {"mods": [{"slot": 0, "name": "Intensify", "rank": 5}, {"slot": 1, "name": "Primed Continuity", "rank": 10}]}
+assert check(build)["layout"]["0"]["name"] == "Intensify"
+again = check(build, current=current)
+assert again["layout"]["1"]["name"] == "Intensify" and again["layout"]["0"]["name"] == "Primed Continuity", again["layout"]
+assert again["used"] == check(build)["used"]
+
+# forma'd slots are listed, exilus is keyed
+r = check({"mods": [{"slot": "exilus", "name": "Power Drift", "rank": 5}], "forma": {"4": "naramon"}})
+assert r["forma"] == {"4": "naramon"} and r["layout"]["exilus"]["name"] == "Power Drift", r
 
 print("build rules: ok")

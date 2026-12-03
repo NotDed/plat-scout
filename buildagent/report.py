@@ -106,6 +106,13 @@ def save(state, md, thread=None):
         stem = f"{base}-{n}"
     (OUT / f"{stem}.md").write_text(md)
     keep = {k: state.get(k) for k in ("query", "target", "builds", "checks", "gaps", "research", "usage")}
+    ctx = state.get("context") or {}
+    try:
+        inventory_date = time.strftime("%Y-%m-%d", time.localtime((DATA / "inventory.json").stat().st_mtime))
+    except OSError:
+        inventory_date = None
+    keep.update(current=ctx.get("currentBuild"), inventoryDate=inventory_date,
+                ownedItem=ctx.get("owned") is not None)
     keep.update(thread=thread, time=time.strftime("%Y-%m-%d %H:%M"),
                 usd=round(sum(llm.cost(u, m) for m, u in (state.get("usage") or {}).items()), 2))
     (OUT / f"{stem}.json").write_text(json.dumps(keep, indent=2, ensure_ascii=False, default=str))

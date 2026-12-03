@@ -1094,13 +1094,124 @@ class BuildListScreen(ModalScreen):
         self.dismiss(self.builds[event.option_index] if self.builds else None)
 
 
+POLARITY_MARK = {"madurai": "V", "vazarin": "D", "naramon": "—", "zenurik": "=", "unairu": "Ʊ",
+                 "penjaga": "Ψ", "umbra": "Ω", "any": "✱", "aura": "✱"}
+
+
+def pol_mark(pol):
+    return POLARITY_MARK.get(pol or "", "·")
+
+
+class SlotGrid(Vertical):
+    """One build drawn like the in-game mod screen: aura / exilus, 8 slots, arcanes.
+    View only: you copy it into the game yourself. Slots that differ from what
+    you have equipped now are yellow and say what was there."""
+    DEFAULT_CSS = """
+    SlotGrid { height: auto; margin: 0 0 1 0; }
+    SlotGrid .grid-head { height: auto; }
+    SlotGrid .grid-top { height: 5; }
+    SlotGrid .grid-top .spacer { width: 1fr; }
+    SlotGrid .grid-top .slot { width: 30; }
+    SlotGrid Grid { grid-size: 4; grid-gutter: 0 1; height: 10; }
+    SlotGrid .slot { height: 5; border: round #3a4255; padding: 0 1; }
+    SlotGrid .slot.same { border: round #3ddc84; }
+    SlotGrid .slot.change { border: round #e3c75b; }
+    SlotGrid .slot.empty { color: #5b6680; }
+    SlotGrid .grid-foot { height: auto; color: #8a93a6; }
+    """
+
+    def __init__(self, build, check, current=None, gaps=None):
+        super().__init__()
+        self.build, self.check = build, check or {}
+        self.current = {str(m["slot"]): m for m in (current or {}).get("mods") or []}
+        self.current_arcanes = (current or {}).get("arcanes") or []
+        self.has_current = current is not None
+        self.gaps = {}
+        for g in (gaps or []) + (self.check.get("gaps") or []):
+            self.gaps.setdefault(g["name"], {}).update(g)
+
+    def cell(self, key, title):
+        m = (self.check.get("layout") or {}).get(key)
+        slot_pol = (self.check.get("slots") or {}).get(key)
+        head = f"{title} {pol_mark(slot_pol)}" if slot_pol else title
+        was = self.current.get(key)
+        if not m:
+            body = "[#5b6680]empty[/]"
+            if was:
+                body += f"\n[#e3c75b]▲ take off {was['name'][:22]}[/]"
+            w = Static(markup(body), classes="slot empty" + (" change" if was else ""))
+            w.border_title = head
+            return w
+        g = self.gaps.get(m["name"], {})
+        missing = g.get("kind") in ("mod", "arcane")
+        name = f"[b{' #ff6b6b' if missing else ''}]{m['name'][:28]}[/]"
+        rank = f"[#ff9f43]r{m['rank']}[/]" if g.get("kind") == "rank_up" else f"r{m['rank']}"
+        cost = f"[#8a93a6]adds[/] {-m['drain']}" if m["drain"] < 0 else f"[#8a93a6]cost[/] {m['drain']}"
+        notes = []  # third line: what to do, most important first
+        changed = self.has_current and (not was or was["name"] != m["name"])
+        if changed:
+            notes.append(f"[#e3c75b]▲ was {was['name'][:16]}[/]" if was else "[#e3c75b]▲ was empty[/]")
+        elif self.has_current and was and was.get("rank", m["rank"]) != m["rank"]:
+            notes.append(f"[#e3c75b]▲ r{was.get('rank')}→r{m['rank']}[/]")
+            changed = True
+        if missing:
+            notes.append(f"[#ff6b6b]✗{g['price']}p[/]" if g.get("price") else "[#ff6b6b]✗farm[/]")
+        elif g.get("kind") == "rank_up":
+            notes.append(f"[#ff9f43]↑r{g['have']}[/]")
+        if key in (self.check.get("forma") or {}):
+            notes.append(f"[#9fd8ff]forma→{pol_mark(self.check['forma'][key])}[/]")
+        lines = [name, f"{rank}  {pol_mark(m.get('modPol'))}  {cost}", " ".join(notes)]
+        w = Static(markup("\n".join(lines)),
+                   classes="slot " + ("change" if changed else "same" if self.has_current else ""))
+        w.border_title = head
+        return w
+
+    def compose(self) -> ComposeResult:
+        from textual.containers import Grid
+        c, kind = self.check, self.check.get("kind")
+        stats = c.get("stats")
+        head = f"[b #e8eefc]{self.build.get('title', 'Build')}[/]   [#8a93a6]capacity[/] {c.get('used', '?')}/{c.get('capacity', '?')}"
+        if stats:
+            head += "   " + "  ".join(f"[#8a93a6]{k}[/] {round(stats[v])}%" for k, v in (
+                ("STR", "strength"), ("DUR", "duration"), ("RNG", "range"), ("EFF", "efficiency")))
+        if c.get("violations"):
+            head += f"\n[#ff6b6b]still has problems: {'; '.join(c['violations'])[:160]}[/]"
+        yield Static(markup(head), classes="grid-head")
+        with Horizontal(classes="grid-top"):
+            if kind in ("Warframes", "Melee"):
+                yield self.cell("aura", "AURA" if kind == "Warframes" else "STANCE")
+            yield Static(classes="spacer")
+            yield self.cell("exilus", "EXILUS")
+        with Grid():
+            for i in range(8):
+                yield self.cell(str(i), str(i + 1))
+        arcanes = self.build.get("arcanes") or []
+        had = set((self.current_arcanes or []))
+        def chip(a):
+            if self.gaps.get(a, {}).get("kind") == "arcane":
+                return f"[reverse #ff6b6b] {a} ✗ [/]"
+            if self.has_current and a not in had:
+                return f"[reverse #e3c75b] {a} ▲ [/]"
+            return f"[reverse #3ddc84] {a} [/]"
+        foot = "[#8a93a6]ARCANES[/]  " + ("  ".join(chip(a) for a in arcanes) or "[#5b6680]none[/]")
+        extras = []
+        if self.build.get("helminth"):
+            extras.append(f"helminth: {self.build['helminth']}")
+        if self.build.get("shards"):
+            extras.append(f"shards: {', '.join(self.build['shards'])}")
+        if self.build.get("reactor"):
+            extras.append("needs a reactor/catalyst")
+        yield Static(markup(foot + ("\n[#8a93a6]" + " · ".join(extras) + "[/]" if extras else "")),
+                     classes="grid-foot")
+
+
 class BuildScreen(ModalScreen):
     """Build expert. Each question runs as a background job (buildagent/jobs.py), so
     closing this screen or quitting the TUI never loses a build; this screen follows it."""
     CSS = """
     BuildScreen { align: center middle; background: #0b0f17 70%; }
     #build { width: 120; height: 92%; border: round #3ddc84; background: #0f1522; padding: 0 1; }
-    #build-out { height: 1fr; }
+    #build-view, #build-out, #build-slots { height: 1fr; }
     #build-status { height: 1; color: #8a93a6; }
     #build-opts { height: 1; color: #5b6680; }
     #build-ask { border: tall #e3c75b; }
@@ -1112,6 +1223,7 @@ class BuildScreen(ModalScreen):
                 Binding("ctrl+x", "cancel", "Cancel build", priority=True),
                 Binding("ctrl+u", "resume", "Finish stopped build", priority=True),
                 Binding("ctrl+b", "cart", "Missing to cart", priority=True),
+                Binding("ctrl+g", "view", "Slots / text", priority=True),
                 Binding("ctrl+o", "past", "Past builds", priority=True),
                 Binding("ctrl+k", "key", "API key", priority=True)]
     AUTO_FOCUS = "#build-ask"
@@ -1123,7 +1235,7 @@ class BuildScreen(ModalScreen):
             "going; you get a notification when it's ready.\n\n"
             "- **ctrl+e** effort (how hard the build step thinks) · **ctrl+r** web research on/off\n"
             "- **ctrl+x** cancel the running build · **ctrl+u** finish a stopped one where it left off\n"
-            "- **ctrl+b** add what the build is missing to the BUY tab cart\n"
+            "- **ctrl+b** add what the build is missing to the BUY tab cart · **ctrl+g** slot diagram / text\n"
             "- **ctrl+o** past builds · **ctrl+n** new conversation · **ctrl+k** API key")
 
     def __init__(self):
@@ -1132,6 +1244,37 @@ class BuildScreen(ModalScreen):
         opts = alerts.settings().get("build") or {}
         self.effort = opts.get("effort") if opts.get("effort") in ("low", "medium", "high", "xhigh") else "high"
         self.research = opts.get("research", True) is not False
+        self.view = "text" if opts.get("view") == "text" else "slots"
+        self.has_slots = False
+
+    def card(self, md, state=None):
+        """Show a build: the slot diagrams (default) or the text card (ctrl+g)."""
+        self.query_one("#build-md").update(md)
+        slots = self.query_one("#build-slots")
+        slots.remove_children()
+        checks = (state or {}).get("checks") or []
+        builds = ((state or {}).get("builds") or {}).get("builds") or []
+        self.has_slots = bool(checks and all(c.get("layout") is not None for c in checks))
+        if self.has_slots:
+            if state.get("inventoryDate") and state.get("current") is not None:
+                slots.mount(Static(markup(f"[#e3c75b]yellow[/] [#5b6680]change ·[/] [#3ddc84]green[/] "
+                                          f"[#5b6680]keep ·[/] [#ff6b6b]red[/] [#5b6680]don't own · ↑ rank up ·"
+                                          f" vs your build of {state['inventoryDate']} (u updates) · ctrl+g text[/]")))
+            else:
+                slots.mount(Static(markup("[#5b6680]you don't own this yet: nothing to compare · "
+                                          "red = you don't own it · ctrl+g text[/]")))
+            for b, c in zip(builds, checks):
+                slots.mount(SlotGrid(b, c, state.get("current"), state.get("gaps")))
+        show = "build-slots" if self.has_slots and self.view == "slots" else "build-out"
+        self.query_one("#build-view").current = show
+
+    def action_view(self):
+        if not getattr(self, "has_slots", False):
+            self.status("[#8a93a6]no slot diagram for this one (builds made before it existed)[/]")
+            return
+        self.view = "text" if self.view == "slots" else "slots"
+        self.query_one("#build-view").current = "build-slots" if self.view == "slots" else "build-out"
+        self.save_opts()
 
     @property
     def busy(self):
@@ -1139,10 +1282,12 @@ class BuildScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         from textual.containers import VerticalScroll
-        from textual.widgets import Markdown
+        from textual.widgets import ContentSwitcher, Markdown
         with Vertical(id="build"):
-            with VerticalScroll(id="build-out"):
-                yield Markdown(self.HELP, id="build-md")
+            with ContentSwitcher(initial="build-out", id="build-view"):
+                with VerticalScroll(id="build-out"):
+                    yield Markdown(self.HELP, id="build-md")
+                yield VerticalScroll(id="build-slots")
             yield Static(id="build-status")
             yield Input(placeholder="what should I build?  (enter to ask · esc close, it keeps running)",
                         id="build-ask")
@@ -1173,7 +1318,7 @@ class BuildScreen(ModalScreen):
             note = (jobs.tail(job["id"]) or ["starting"])[-1]
             self.status(f"[#3ddc84]⋯[/] [#8a93a6]{note[:110]}[/]   [#5b6680]ctrl+x cancel[/]")
             if first:
-                self.query_one("#build-md").update(f"Building **{job['query']}**…\n\n"
+                self.card(f"Building **{job['query']}**…\n\n"
                                                    "You can close this window or quit plat-scout: "
                                                    "it keeps going and you get a notification.")
             return
@@ -1185,7 +1330,7 @@ class BuildScreen(ModalScreen):
             jobs.mark_seen(job["id"])
         elif st == "failed":
             self.status(f"[#ff6b6b]failed[/] [#8a93a6]· ctrl+u tries again from where it stopped[/]")
-            self.query_one("#build-md").update(f"## That didn't work\n\n**{job['query']}**\n\n```\n{job['error']}\n```")
+            self.card(f"## That didn't work\n\n**{job['query']}**\n\n```\n{job['error']}\n```")
             jobs.mark_seen(job["id"])
         elif st in ("stopped", "cancelled"):
             why = "cancelled" if st == "cancelled" else "stopped (plat-scout or the computer quit under it)"
@@ -1197,7 +1342,7 @@ class BuildScreen(ModalScreen):
         try:
             saved = Path(job["saved"])
             self.state = json.loads(saved.read_text())
-            self.query_one("#build-md").update(saved.with_suffix(".md").read_text())
+            self.card(saved.with_suffix(".md").read_text(), self.state)
         except (OSError, TypeError, ValueError):
             self.state = None
         missing = sum(1 for g in (self.state or {}).get("gaps") or [] if g.get("slug"))
@@ -1224,7 +1369,7 @@ class BuildScreen(ModalScreen):
 
     def save_opts(self):
         s = alerts.settings()
-        s["build"] = {"effort": self.effort, "research": self.research}
+        s["build"] = {"effort": self.effort, "research": self.research, "view": self.view}
         alerts.save_settings(s)
         self.show_opts()
 
@@ -1234,7 +1379,7 @@ class BuildScreen(ModalScreen):
     def action_new(self):
         if not self.busy:
             self.thread, self.state, self.job = None, None, None
-            self.query_one("#build-md").update(self.HELP)
+            self.card(self.HELP)
             self.status("[#8a93a6]new conversation[/]")
             self.show_opts()
 
@@ -1317,8 +1462,8 @@ class BuildScreen(ModalScreen):
         if not b:
             return
         try:
-            self.query_one("#build-md").update(b["md"].read_text())
             self.state = json.loads(b["md"].with_suffix(".json").read_text())
+            self.card(b["md"].read_text(), self.state)
         except (OSError, ValueError) as e:
             self.status(f"[#ff6b6b]{e}[/]")
             return

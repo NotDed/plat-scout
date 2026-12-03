@@ -178,6 +178,16 @@ checked right away), `ctrl+e` effort (low → xhigh), `ctrl+r` web research on/o
 `ctrl+o` opens a past build and continues its conversation, `ctrl+n` starts a new
 one. While it works, the status line shows the model's own progress notes.
 
+Each build shows as a **slot diagram** like the in-game mod screen: aura/stance
+and exilus on top, the 8 slots in two rows, arcanes below, each slot with the
+mod, rank, polarity and cost. Compared with what you have equipped now (as of
+the last inventory update): yellow = change this slot ("▲ was Continuity"),
+green = already like this, red = you don't own it (with its price), ↑ = rank it
+up, "forma→V" = polarize that slot. Mods are placed in the slots they already
+sit in whenever that costs nothing extra, so you move as little as possible.
+`ctrl+g` switches to the text card. It's only a picture: plat-scout never
+changes anything in the game, you copy it in yourself.
+
 Builds from the TUI run as their own background process: close the window or
 quit plat-scout and it keeps going (the header shows **⚒ BUILDING**); when it's
 ready you get a sound and a notification, and `7` shows the card. `ctrl+x`

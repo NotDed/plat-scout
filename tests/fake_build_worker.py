@@ -26,10 +26,20 @@ def ask(query, thread=None, effort="high", no_research=False, on_progress=None):
         raise RuntimeError("Error code: 400 - bad request")
     on_progress("designing the build")
     saved = OUT / f"saryn-{thread}.json"
-    saved.write_text(json.dumps({"query": query, "thread": thread, "effort": effort,
-                                 "no_research": no_research, "gaps": [
-                                     {"kind": "mod", "name": "Primed Continuity",
-                                      "slug": "primed_continuity", "buyRank": 0, "price": 12}]}))
+    layout = {"0": {"name": "Intensify", "rank": 5, "pol": "madurai", "drain": 6, "modPol": "madurai"},
+              "1": {"name": "Primed Continuity", "rank": 10, "pol": "madurai", "drain": 8, "modPol": "madurai"},
+              "aura": {"name": "Growing Power", "rank": 5, "pol": "madurai", "drain": -14, "modPol": "madurai"}}
+    saved.write_text(json.dumps({
+        "query": query, "thread": thread, "effort": effort, "no_research": no_research,
+        "builds": {"builds": [{"title": "Best with what you own", "arcanes": ["Arcane Energize"],
+                               "mods": [{"slot": 0, "name": "Intensify", "rank": 5}]}]},
+        "checks": [{"ok": True, "used": 20, "capacity": 60, "kind": "Warframes", "layout": layout,
+                    "slots": {"0": "madurai", "1": "madurai", "aura": "madurai"}, "forma": {}, "gaps": []}],
+        "current": {"mods": [{"slot": 0, "name": "Intensify", "rank": 5},
+                             {"slot": 1, "name": "Continuity", "rank": 5}], "arcanes": []},
+        "inventoryDate": "2026-10-15",
+        "gaps": [{"kind": "mod", "name": "Primed Continuity", "slug": "primed_continuity",
+                  "buyRank": 0, "price": 12}]}))
     saved.with_suffix(".md").write_text(f"# Saryn Prime\n\nbuild for {query}")
     return {"saved": str(saved), "target": {"item": "Saryn Prime"}}, thread, 0.42
 

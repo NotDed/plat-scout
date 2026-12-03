@@ -1007,6 +1007,72 @@ class WatchScreen(ModalScreen):
         self.load()
 
 
+class BuildScreen(ModalScreen):
+    """Build expert: ask for a build, follow up to tweak it. Runs the agent in a thread."""
+    CSS = """
+    BuildScreen { align: center middle; background: #0b0f17 70%; }
+    #build { width: 120; height: 92%; border: round #3ddc84; background: #0f1522; padding: 0 1; }
+    #build-out { height: 1fr; }
+    #build-status { height: 1; color: #8a93a6; }
+    #build-ask { border: tall #e3c75b; }
+    """
+    BINDINGS = [Binding("escape", "dismiss", "Close", priority=True),
+                Binding("ctrl+n", "new", "New build", priority=True)]
+    AUTO_FOCUS = "#build-ask"
+    HELP = ("Ask for a build, e.g. **saryn prime steel path** or **kuva bramma for netracells**.\n\n"
+            "It reads your inventory, researches the current meta (guides, Reddit, forums, wiki, "
+            "Overframe), and checks every build against capacity, polarities and slot rules. "
+            "Follow up to tweak it (*swap Blind Rage for something cheaper*). "
+            "A fresh build costs about $0.40-1.20 in Claude API usage.")
+
+    def __init__(self):
+        super().__init__()
+        self.thread, self.busy = None, False
+
+    def compose(self) -> ComposeResult:
+        from textual.containers import VerticalScroll
+        from textual.widgets import Markdown
+        with Vertical(id="build"):
+            with VerticalScroll(id="build-out"):
+                yield Markdown(self.HELP, id="build-md")
+            yield Static(id="build-status")
+            yield Input(placeholder="what should I build?  (enter to ask · ctrl+n new · esc close)",
+                        id="build-ask")
+
+    def status(self, text):
+        self.query_one("#build-status", Static).update(markup(text))
+
+    def action_new(self):
+        if not self.busy:
+            self.thread = None
+            self.query_one("#build-md").update(self.HELP)
+            self.status("[#8a93a6]new conversation[/]")
+
+    def on_input_submitted(self, event):
+        query = event.value.strip()
+        if query and not self.busy:
+            event.input.value = ""
+            self.ask(query)
+
+    @work(exclusive=True, thread=True)
+    def ask(self, query):
+        self.busy = True
+        progress = lambda text: self.app.call_from_thread(self.status, f"[#3ddc84]⋯[/] [#8a93a6]{text[:110]}[/]")
+        progress("starting")
+        try:
+            from buildagent import agent
+            state, self.thread, usd = agent.ask(query, thread=self.thread, on_progress=progress)
+            self.app.call_from_thread(self.query_one("#build-md").update, state["report"])
+            self.app.call_from_thread(self.status, f"[#3ddc84]done[/] [#8a93a6]~${usd:.2f} · saved in"
+                                                   f" data/builds/ · type to follow up[/]")
+        except ImportError:
+            self.app.call_from_thread(self.status, "[#ff6b6b]needs the agent extra: uv sync --extra agent[/]")
+        except Exception as e:  # missing API key, network, model declined…
+            self.app.call_from_thread(self.status, f"[#ff6b6b]{type(e).__name__}: {str(e)[:150]}[/]")
+        finally:
+            self.busy = False
+
+
 class PlatScout(App):
     TITLE = "plat-scout"
     CSS = """
@@ -1053,6 +1119,7 @@ class PlatScout(App):
         Binding("l", "list_selected", "List on market"),
         Binding("L", "list_best", "List best N"),
         Binding("w", "watch", "My listings"),
+        Binding("7", "builds", "Builds"),
         Binding("a", "buy_add", "Add to cart"),
         Binding("greater_than_sign", "buy_next", "Next seller"),
         Binding("less_than_sign", "buy_prev", "Prev seller", show=False),
@@ -1562,7 +1629,8 @@ class PlatScout(App):
         special = self.kind in SPECIAL
         label = SPECIAL[self.kind][1] if special else RANKINGS[self.ranking][2]
         tabs = "  ".join(f"[reverse b #9fd8ff] {key} {kind.upper()} [/]" if kind == self.kind
-                         else f"[#e3c75b]{key}[/] [#5b6680]{kind.upper()}[/]" for key, kind in TABS)
+                         else f"[#e3c75b]{key}[/] [#5b6680]{kind.upper()}[/]" for key, kind in TABS) \
+            + "  [#e3c75b]7[/] [#5b6680]BUILDS[/]"
         ranks = "[#e3c75b]v[/] " + "  ".join(
             f"[b #e3c75b]{name}[/]" if key == self.ranking else f"[#5b6680]{name}[/]"
             for key, name in self.rank_order())
@@ -1900,6 +1968,9 @@ class PlatScout(App):
 
     def action_watch(self):
         self.push_screen(WatchScreen())
+
+    def action_builds(self):
+        self.push_screen(BuildScreen())
 
     def reset_selection(self):
         self.selected.clear()

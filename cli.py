@@ -114,6 +114,23 @@ def cmd_tui(a):
     tui.run()
 
 
+def cmd_build(a):
+    from buildagent import agent
+    if a.dry:
+        print(agent.dry(" ".join(a.query)))
+        return
+    if not a.query:
+        sys.exit('say what to build, e.g. plat-scout build "saryn prime steel path"')
+    try:
+        state, thread, usd = agent.ask(" ".join(a.query), thread=a.thread, effort=a.effort,
+                                       no_research=a.no_research,
+                                       on_progress=lambda s: print(f"  · {s}", file=sys.stderr))
+    except ImportError:
+        sys.exit("the build agent needs extra packages: uv sync --extra agent")
+    print(state["report"])
+    print(f"\n(~${usd:.2f} · follow up with: plat-scout build --thread {thread} \"...\")", file=sys.stderr)
+
+
 def cmd_run(a):
     cmd_fetch(a)
     cmd_extract(a)
@@ -170,6 +187,15 @@ def main():
     s = sub.add_parser("sound", help="play an alert sound: message (incoming whisper) or done (trade)")
     s.add_argument("kind", nargs="?", default="message", choices=["message", "done"])
     s.set_defaults(func=cmd_sound)
+
+    s = sub.add_parser("build", help="AI build expert: researches the meta and builds from your inventory")
+    s.add_argument("query", nargs="*", help='what you want, e.g. "saryn prime steel path"')
+    s.add_argument("--thread", help="continue an earlier build conversation")
+    s.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"],
+                   help="how hard the build step thinks (default high)")
+    s.add_argument("--no-research", action="store_true", help="skip web research (cheaper, faster)")
+    s.add_argument("--dry", action="store_true", help="no AI: show what you own of the item and check its build")
+    s.set_defaults(func=cmd_build)
 
     s = sub.add_parser("tui", help="browse the rankings in an interactive terminal UI")
     s.set_defaults(func=cmd_tui)

@@ -2,15 +2,23 @@
 name = "plat-scout"
 version = "0.1.0"
 description = "Find which Warframe mods and arcanes are worth selling on warframe.market"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = ["textual>=0.80", "websockets>=13"]
 
 [project.scripts]
 plat-scout = "cli:main"
+
+[project.optional-dependencies]
+agent = [
+    "anthropic>=1.0",
+    "langgraph>=1.2.22",
+    "langgraph-checkpoint-sqlite>=3.1.3",
+]
 
 [build-system]
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
+packages = ["buildagent"]
 py-modules = ["cli", "extract", "extras", "fetch_inventory", "alerts", "buying", "gamelog", "listing", "planner", "prices", "status", "tui"]

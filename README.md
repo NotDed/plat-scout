@@ -148,6 +148,36 @@ trade first. Trades costing more than 2,000 credits per plat are skipped, as is
 anything beyond your credits. It prints today's plat, tax and how many days it
 takes to sell everything.
 
+## Build expert (`plat-scout build`, TUI `7`)
+
+An AI agent (LangGraph + Claude API) that builds from your actual inventory:
+
+    uv tool install --editable '.[agent]' --force     # once: installs the AI extras
+    export ANTHROPIC_API_KEY=sk-ant-...                # or put the key in data/anthropic-key
+    plat-scout build "saryn prime steel path"
+    plat-scout build --thread <id> "swap blind rage for something cheaper"
+    plat-scout build --dry "saryn prime"               # no AI: what you own + current build check
+
+How it works:
+1. **Reads your request** (Sonnet): item, content, playstyle.
+2. **Loads your loadout**: item rank, reactor, exilus, forma'd polarities, archon
+   shards, current build, every owned mod/arcane that fits, helminth abilities.
+3. **Researches in parallel** (Sonnet + web search): current meta guides,
+   the community (Reddit and official forums), wiki mechanics, and Overframe
+   (treated as low-trust: votes and dates reported, single-source claims flagged).
+4. **Designs up to two builds** (Opus): *best with what you own* and a *target*.
+5. **Checks them** in code: capacity, polarity placement, aura/stance/exilus
+   rules, mod families (Primed/Archon/Amalgam), arcane slots. Rejected builds
+   go back for a fix (up to 2 times).
+6. **Prices what you're missing** on warframe.market and writes a build card
+   to `data/builds/` with sources and dates.
+
+Follow-ups on the same thread reuse the research (cheap). A fresh build costs
+roughly $0.40-1.20. Research answers are cached for a day in `data/cache/research/`.
+Reddit blocks anonymous API calls: for direct Reddit search, create a "script" app
+at reddit.com/prefs/apps and save `client_id:secret` in `data/reddit-app`;
+without it, Reddit is reached through web search.
+
 ## Signals
 
 - **Expected price**: scores and Potential use the cheapest ask *unless the item

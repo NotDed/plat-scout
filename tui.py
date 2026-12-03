@@ -1058,7 +1058,14 @@ class ApiKeyScreen(ModalScreen):
         try:
             llm.save_key(key)
             llm.check_key()
-            lines = ["[#3ddc84]✓ key saved and working[/]", "", "[b]esc[/] back to the build expert"]
+            from buildagent import agent
+            self.app.call_from_thread(self.draw, ["[#3ddc84]✓ key works[/]",
+                                                  "[#8a93a6]checking every request the agent sends…[/]"])
+            bad = agent.preflight()
+            lines = ["[#3ddc84]✓ key saved and working[/]"]
+            lines += [f"[#ff6b6b]✗ {name}: {err[:200]}[/]" for name, err in bad] or \
+                     ["[#3ddc84]✓ every request the agent sends is accepted[/]"]
+            lines += ["", "[b]esc[/] back to the build expert"]
         except Exception as e:
             lines = [f"[#ff6b6b]✗ {type(e).__name__}: {str(e)[:160]}[/]", "",
                      "[#8a93a6]The key is saved anyway; paste another to replace it.[/]"]
@@ -1258,7 +1265,8 @@ class BuildScreen(ModalScreen):
         except ImportError:
             self.ui(self.status, "[#ff6b6b]needs the agent extra: uv sync --extra agent[/]")
         except Exception as e:  # bad API key, network, model declined…
-            self.ui(self.status, f"[#ff6b6b]{type(e).__name__}: {str(e)[:150]}[/]")
+            self.ui(self.status, f"[#ff6b6b]{type(e).__name__}[/] [#8a93a6]· full error above[/]")
+            self.ui(self.show_report, f"## That didn't work\n\n**{type(e).__name__}**\n\n```\n{e}\n```")
         finally:
             self.busy = False
 

@@ -80,3 +80,12 @@ def past_builds():
                     "md": path.with_suffix(".md"), "mtime": path.stat().st_mtime})
     out.sort(key=lambda b: -b["mtime"])
     return out
+
+
+def preflight():
+    """Check every request shape against the API without generating anything.
+    Returns [(step, error)] for the ones the API would reject."""
+    from . import llm
+    from .graph import request_shapes
+    return [(name, err) for name, model, tools in request_shapes()
+            if (err := llm.check_request(model, tools))]

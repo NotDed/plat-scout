@@ -193,7 +193,8 @@ Follow-ups on the same thread reuse the research (cheap). A fresh build costs
 roughly $0.40-1.20. Research answers are cached for a day in `data/cache/research/`.
 Reddit blocks anonymous API calls: for direct Reddit search, create a "script" app
 at reddit.com/prefs/apps and save `client_id:secret` in `data/reddit-app`;
-without it, Reddit is reached through web search.
+without it, the community research uses the official forums only (Anthropic's web
+search can't reach Reddit).
 
 ## Signals
 

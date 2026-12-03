@@ -229,8 +229,9 @@ def _research_tools(branch):
                          {"type": "object", "required": ["url"], "properties": {"url": {"type": "string"}}},
                          research.reddit_thread),
             ], [{**llm.WEB_SEARCH, "allowed_domains": ["forums.warframe.com"]}, llm.WEB_FETCH]
-        return [], [{**llm.WEB_SEARCH, "allowed_domains": ["reddit.com", "forums.warframe.com"]},
-                    llm.WEB_FETCH]
+        # web search can't reach reddit.com (Reddit blocks crawlers; listing it is a 400):
+        # Reddit only through the API tools above, with data/reddit-app
+        return [], [{**llm.WEB_SEARCH, "allowed_domains": ["forums.warframe.com"]}, llm.WEB_FETCH]
     return [], [{**llm.WEB_SEARCH, "blocked_domains": ["overframe.gg"]}, llm.WEB_FETCH]
 
 
@@ -248,12 +249,29 @@ def run_research(state, config):
         out, usage = llm.run(llm.FAST, system, content, tools + [stop], server, effort="medium",
                              stop_tool="report_findings",
                              on_progress=lambda s: _progress(config, f"{branch}: {s}"))
-    except llm.AgentError as e:  # one source failing shouldn't sink the build
-        return {"research": {branch: {"summary": f"failed: {e}", "findings": []}},
-                **({"usage": {llm.FAST: e.usage}} if e.usage else {})}
+    except Exception as e:  # one source failing (refusal, API error...) shouldn't sink the build
+        usage = getattr(e, "usage", None)
+        _progress(config, f"{branch}: failed, building without it ({type(e).__name__})")
+        return {"research": {branch: {"summary": f"failed: {type(e).__name__}: {e}", "findings": []}},
+                **({"usage": {llm.FAST: usage}} if usage else {})}
     if isinstance(out, str):
         out = {"summary": out, "findings": []}
     return {"research": {branch: out}, "usage": {llm.FAST: usage}}
+
+
+def request_shapes():
+    """(name, model, tool definitions) of every kind of request the graph sends."""
+    stop = {"name": "report_findings", "description": "Hand in your findings.",
+            "input_schema": FINDINGS_SCHEMA}
+    shapes = []
+    for b in BRANCHES:
+        tools, server = _research_tools(b)
+        shapes.append((f"research: {b}", llm.FAST, [d for d, _ in tools] + [stop] + server))
+    synth = [{"name": "validate_build", "description": "Check a build.", "eager_input_streaming": True,
+              "input_schema": {"type": "object", "required": ["build"], "properties": {"build": BUILD_SCHEMA}}},
+             {"name": "submit_builds", "description": "Hand in the builds.", "input_schema": SUBMIT_SCHEMA}]
+    shapes.append(("build", llm.SMART, synth))
+    return shapes
 
 
 # ---- synthesize --------------------------------------------------------------

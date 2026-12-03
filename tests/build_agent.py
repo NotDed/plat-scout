@@ -111,6 +111,15 @@ out = graph.run_research({"branch": "meta", "target": state["target"], "options"
 assert out["usage"][llm.FAST]["web_searches"] == 2 and "failed" in out["research"]["meta"]["summary"]
 
 
+def api_error(*a, **k):  # e.g. a 400 from the API: still only that branch is lost
+    raise RuntimeError("Error code: 400")
+llm.run = api_error
+out = graph.run_research({"branch": "community", "target": state["target"], "options": {}}, None)
+assert "RuntimeError" in out["research"]["community"]["summary"] and "usage" not in out
+for _, _, tools in graph.request_shapes():  # Anthropic's web tools can't reach reddit.com
+    assert all("reddit.com" not in (t.get("allowed_domains") or []) for t in tools), tools
+
+
 # progress notes: non-empty thinking blocks reach on_progress, empty ones don't
 class Block:
     def __init__(self, type, **kw):

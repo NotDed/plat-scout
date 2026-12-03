@@ -42,6 +42,7 @@ def fake_ask(query, thread=None, effort="high", no_research=False, on_progress=N
 
 
 agent.ask = fake_ask
+agent.preflight = lambda: []
 old_md = TMP / "old.md"
 old_md.write_text("# Old Excalibur build")
 agent.past_builds = lambda: [{"item": "Excalibur", "query": "exca", "time": "2026-11-30 10:00",
@@ -80,7 +81,7 @@ async def main():
         await pilot.press("enter")
         assert await until(pilot, lambda: checked == ["sk-ant-test"])
         assert oct(llm.KEY_FILE.stat().st_mode & 0o777) == "0o600"
-        assert await until(pilot, lambda: "working" in text(app.screen, "#review-body"))
+        assert await until(pilot, lambda: "accepted" in text(app.screen, "#review-body"))
         await pilot.press("escape")
         assert await until(pilot, lambda: app.screen is screen)
 

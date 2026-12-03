@@ -62,6 +62,21 @@ def check_key():
     client().models.retrieve(SMART)
 
 
+def check_request(model, tools):
+    """Validate a request shape with token counting (no generation, nothing billed).
+    Returns None, or the API's error message."""
+    import anthropic
+    try:
+        client().beta.messages.count_tokens(
+            model=model, messages=[{"role": "user", "content": "hi"}], tools=tools,
+            thinking={"type": "adaptive", **({"display": "updates"} if _updates else {})},
+            betas=BETAS + ([UPDATES_BETA] if _updates else []))
+    except anthropic.BadRequestError as e:
+        body = e.body if isinstance(e.body, dict) else {}
+        return (body.get("error") or {}).get("message") or str(e)
+    return None
+
+
 def client():
     global _client
     if _client is None:

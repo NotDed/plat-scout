@@ -128,6 +128,14 @@ def cmd_build(a):
     if a.dry:
         print(agent.dry(" ".join(a.query)))
         return
+    if a.check:
+        try:
+            bad = agent.preflight()
+        except ImportError:
+            sys.exit("the build agent needs extra packages: uv sync --extra agent")
+        for name, err in bad:
+            print(f"✗ {name}: {err}")
+        sys.exit(1 if bad else print("✓ every request the agent sends is accepted (nothing billed)"))
     if not a.query:
         sys.exit('say what to build, e.g. plat-scout build "saryn prime steel path"')
     try:
@@ -212,6 +220,8 @@ def main():
     s.add_argument("--dry", action="store_true", help="no AI: show what you own of the item and check its build")
     s.add_argument("--cart", action="store_true", help="add the missing mods and arcanes to the BUY tab cart")
     s.add_argument("--list", action="store_true", help="list past builds and their thread ids")
+    s.add_argument("--check", action="store_true",
+                   help="check the API key and every request shape, without generating anything")
     s.set_defaults(func=cmd_build)
 
     s = sub.add_parser("tui", help="browse the rankings in an interactive terminal UI")
